@@ -168,7 +168,7 @@ fi
 cd ..
 
 # Note: Proxy runs on separate serverspace server
-echo "📋 Note: Proxy server runs on separate serverspace server (31.44.2.216)"
+echo "📋 Note: Proxy server runs on separate Serverspace VM (GROQ_PROXY_HOST, default 81.85.93.209)"
 
 # Generate Prisma client with proper environment
 cd web

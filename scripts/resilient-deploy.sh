@@ -241,7 +241,7 @@ print_status "🔍 Checking service status..."
 # Check main application
 check_service "Main application" "pm2 list | grep -q 'marinaobuv.*online'"
 
-# Note: Groq proxy runs on separate serverspace server (31.44.2.216)
+# Note: Groq proxy runs on separate serverspace server (81.85.93.209)
 print_status "Note: Groq proxy server runs on separate serverspace server"
 print_status "Proxy health will be checked via nginx configuration"
 
@@ -267,7 +267,7 @@ if ! pm2 list | grep -q "marinaobuv.*online"; then
     exit 1
 fi
 
-# Note: Groq proxy runs on separate serverspace server (31.44.2.216)
+# Note: Groq proxy runs on separate serverspace server (81.85.93.209)
 print_status "Note: Groq proxy server runs on separate serverspace server"
 print_status "Proxy connectivity will be tested via nginx configuration"
 
@@ -313,7 +313,7 @@ else
     print_warning "Main application health check failed"
 fi
 
-# Note: Groq proxy runs on separate serverspace server (31.44.2.216)
+# Note: Groq proxy runs on separate serverspace server (81.85.93.209)
 print_status "Note: Groq proxy health check skipped (runs on separate server)"
 
 # Check Nginx
@@ -348,4 +348,4 @@ print_status "Useful commands:"
 print_status "  Check status: pm2 status"
 print_status "  View logs: pm2 logs marinaobuv"
 print_status "  Restart app: pm2 restart marinaobuv"
-print_status "  Note: Proxy runs on separate serverspace server (31.44.2.216)"
+print_status "  Note: Proxy runs on separate serverspace server (81.85.93.209)"

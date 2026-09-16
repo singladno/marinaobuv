@@ -7,13 +7,17 @@ import { logDebug, logWarn, logger } from '@/lib/server/logger';
  * Routes Groq API requests through the proxy server only - no fallback
  */
 
-// Proxy server configuration
+function proxyPort(): number {
+  const parsed = Number(process.env.GROQ_PROXY_PORT || 8787);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 8787;
+}
+
+// Dubai Serverspace VM (NL Amsterdam DC is down). Override via GROQ_PROXY_HOST.
 const PROXY_CONFIG = {
-  // Always use serverspace server for proxy connection
-  host: '31.44.2.216',
-  port: 8787,
+  host: process.env.GROQ_PROXY_HOST || '81.85.93.209',
+  port: proxyPort(),
   protocol: 'http',
-  path: '', // Direct connection to proxy server
+  path: '',
 };
 
 // Check if proxy server is available

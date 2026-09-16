@@ -87,6 +87,8 @@ const schema = z
     GROQ_VISION_MODEL: z.string().optional(),
     // Text-only tasks: category, WhatsApp/Telegram text parse (default: openai/gpt-oss-20b)
     GROQ_TEXT_MODEL: z.string().optional(),
+    GROQ_PROXY_HOST: z.string().optional(),
+    GROQ_PROXY_PORT: z.string().optional(),
 
     // Concurrency tuning (optional)
     MEDIA_REFRESH_CONCURRENCY: z
@@ -271,6 +273,8 @@ const raw = {
   GROQ_API_KEY: process.env.GROQ_API_KEY,
   GROQ_VISION_MODEL: process.env.GROQ_VISION_MODEL,
   GROQ_TEXT_MODEL: process.env.GROQ_TEXT_MODEL,
+  GROQ_PROXY_HOST: process.env.GROQ_PROXY_HOST,
+  GROQ_PROXY_PORT: process.env.GROQ_PROXY_PORT,
 
   // Concurrency tuning (optional)
   MEDIA_REFRESH_CONCURRENCY: process.env.MEDIA_REFRESH_CONCURRENCY,

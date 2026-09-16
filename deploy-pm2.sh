@@ -455,7 +455,7 @@ echo "Main Application Logs (last 20 lines):"
 pm2 logs marinaobuv --lines 20
 
 echo ""
-echo "Note: Groq Proxy Server runs on separate serverspace server (31.44.2.216)"
+echo "Note: Groq Proxy Server runs on separate serverspace server (81.85.93.209)"
 
 echo ""
 echo "System Resources:"
@@ -506,7 +506,7 @@ else
     print_warning "Cron installation script not found"
 fi
 
-# 26.1. Proxy server runs on separate serverspace server (31.44.2.216)
+# 26.1. Proxy server runs on separate serverspace server (81.85.93.209)
 print_status "Note: Groq proxy server runs on separate serverspace server"
 print_status "Proxy deployment is handled by GitHub Actions workflow"
 
@@ -539,7 +539,7 @@ else
 fi
 
 # Note: Proxy server runs on separate serverspace server
-print_status "Note: Groq proxy server runs on separate serverspace server (31.44.2.216)"
+print_status "Note: Groq proxy server runs on separate serverspace server (81.85.93.209)"
 print_status "Proxy connectivity will be tested via nginx configuration"
 
 # Check Nginx status

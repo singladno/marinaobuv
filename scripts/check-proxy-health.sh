@@ -29,24 +29,13 @@ log_error() {
     echo -e "${RED}[ERROR]${NC} $1"
 }
 
-# Check if proxy server is running in PM2
-check_pm2_status() {
-    log_info "Checking PM2 status for groq-proxy..."
-    
-    if pm2 list | grep -q "groq-proxy.*online"; then
-        log_success "Groq proxy is running in PM2"
-        return 0
-    else
-        log_error "Groq proxy is not running in PM2"
-        return 1
-    fi
-}
+PROXY_BASE="${GROQ_PROXY_BASE:-http://81.85.93.209:8787}"
 
 # Check if proxy server is responding to health checks
 check_proxy_health() {
     log_info "Checking proxy server health endpoint..."
     
-    if curl -f -s http://localhost:8787/healthz > /dev/null 2>&1; then
+    if curl -f -s "${PROXY_BASE}/healthz" > /dev/null 2>&1; then
         log_success "Proxy server health check passed"
         return 0
     else
@@ -61,7 +50,7 @@ check_groq_connectivity() {
     
     # Test with a simple models request
     if curl -f -s -H "Authorization: Bearer ${GROQ_API_KEY}" \
-        http://localhost:8787/openai/v1/models > /dev/null 2>&1; then
+        "${PROXY_BASE}/openai/v1/models" > /dev/null 2>&1; then
         log_success "Groq API connectivity test passed"
         return 0
     else
@@ -88,16 +77,10 @@ restart_proxy() {
 main() {
     log_info "🔍 Starting Groq proxy health check..."
     
-    local pm2_ok=false
     local health_ok=false
     local connectivity_ok=false
     
-    # Check PM2 status
-    if check_pm2_status; then
-        pm2_ok=true
-    fi
-    
-    # Check health endpoint
+    # Check health endpoint on the remote Serverspace VM
     if check_proxy_health; then
         health_ok=true
     fi
@@ -113,26 +96,11 @@ main() {
     fi
     
     # Determine overall status
-    if [ "$pm2_ok" = true ] && [ "$health_ok" = true ] && [ "$connectivity_ok" = true ]; then
+    if [ "$health_ok" = true ] && [ "$connectivity_ok" = true ]; then
         log_success "🎉 All proxy health checks passed!"
         exit 0
     else
-        log_error "❌ Proxy health checks failed!"
-        
-        # Try to restart if PM2 is not running
-        if [ "$pm2_ok" = false ]; then
-            log_info "Attempting to start groq-proxy..."
-            if pm2 start ecosystem.config.js --only groq-proxy --env production; then
-                log_success "Groq proxy started successfully"
-                sleep 5
-                # Re-check health
-                if check_proxy_health; then
-                    log_success "🎉 Proxy is now healthy after restart!"
-                    exit 0
-                fi
-            fi
-        fi
-        
+        log_error "❌ Proxy health checks failed! SSH: ssh -i ~/.ssh/serverspace root@81.85.93.209"
         exit 1
     fi
 }

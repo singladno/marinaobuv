@@ -69,7 +69,7 @@ else
 fi
 pm2 delete prisma-studio 2>/dev/null || true
 
-# Note: Groq proxy runs on separate serverspace server (31.44.2.216)
+# Note: Groq proxy runs on separate serverspace server (81.85.93.209)
 log "Note: Groq proxy server runs on separate serverspace server"
 log "Proxy connectivity will be tested via nginx configuration"
 
@@ -147,7 +147,7 @@ if [ -f scripts/install-crons.sh ]; then
 fi
 
 # 5.1) Note: Proxy monitoring runs on separate serverspace server
-log "Note: Groq proxy monitoring runs on separate serverspace server (31.44.2.216)"
+log "Note: Groq proxy monitoring runs on separate serverspace server (81.85.93.209)"
 
 # 6) PM2 logrotate and journald vacuum
 if ! pm2 module:info pm2-logrotate >/dev/null 2>&1; then
@@ -169,7 +169,7 @@ log "Checking app on localhost:3000"
 curl -s -I http://127.0.0.1:3000 | head -n1 || true
 log "Checking nginx /health"
 curl -s -I http://127.0.0.1/health | head -n1 || curl -s -I http://127.0.0.1 | head -n1 || true
-log "Note: Groq proxy runs on separate serverspace server (31.44.2.216)"
+log "Note: Groq proxy runs on separate serverspace server (81.85.93.209)"
 
 # 8) Configure webhook after deployment (^VAR= avoids matching GREEN_API_ADMIN_INSTANCE_ID)
 log "Configuring Green API webhook..."

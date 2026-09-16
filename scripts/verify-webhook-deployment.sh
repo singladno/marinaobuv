@@ -66,7 +66,7 @@ check_application_status() {
         return 1
     fi
 
-    # Note: Groq proxy runs on separate serverspace server (31.44.2.216)
+    # Note: Groq proxy runs on separate serverspace server (81.85.93.209)
     log_info "Note: Groq proxy runs on separate serverspace server"
     log_info "Proxy connectivity will be tested via nginx configuration"
 
@@ -92,7 +92,7 @@ check_application_status() {
     return 0
 }
 
-# Note: Groq proxy runs on separate serverspace server (31.44.2.216)
+# Note: Groq proxy runs on separate serverspace server (81.85.93.209)
 # No local proxy startup needed
 
 # Function to restart application if needed
@@ -167,7 +167,7 @@ main() {
     if ! check_application_status; then
         log_error "Application is not running properly"
 
-        # Note: Groq proxy runs on separate serverspace server (31.44.2.216)
+        # Note: Groq proxy runs on separate serverspace server (81.85.93.209)
         log_info "Note: Groq proxy runs on separate serverspace server"
         log_info "Application should work without local proxy"
         exit 1

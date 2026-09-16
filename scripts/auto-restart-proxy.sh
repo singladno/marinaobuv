@@ -12,10 +12,12 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# Configuration
+# Groq proxy runs on a separate Serverspace VM, not on this app host.
+# NL Amsterdam (31.44.2.216) is down; current host is Dubai.
 PROXY_NAME="groq-proxy"
-PROXY_PORT="8787"
-PROXY_HEALTH_URL="http://localhost:${PROXY_PORT}/healthz"
+PROXY_HOST="${GROQ_PROXY_HOST:-81.85.93.209}"
+PROXY_PORT="${GROQ_PROXY_PORT:-8787}"
+PROXY_HEALTH_URL="http://${PROXY_HOST}:${PROXY_PORT}/healthz"
 MAX_RESTART_ATTEMPTS=5
 RESTART_DELAY=10
 HEALTH_CHECK_TIMEOUT=30
@@ -119,31 +121,13 @@ wait_for_health() {
 
 # Function to perform comprehensive health check
 comprehensive_health_check() {
-    local pm2_ok=false
-    local health_ok=false
-    
-    # Check PM2 status
-    if check_pm2_status; then
-        pm2_ok=true
-        log_info "PM2 status: OK"
-    else
-        log_warning "PM2 status: FAILED"
-    fi
-    
-    # Check health endpoint
+    log_info "Checking ${PROXY_HEALTH_URL}"
     if check_proxy_health; then
-        health_ok=true
         log_info "Health endpoint: OK"
-    else
-        log_warning "Health endpoint: FAILED"
-    fi
-    
-    # Return success only if both checks pass
-    if [ "$pm2_ok" = true ] && [ "$health_ok" = true ]; then
         return 0
-    else
-        return 1
     fi
+    log_warning "Health endpoint: FAILED"
+    return 1
 }
 
 # Function to attempt recovery
@@ -193,17 +177,10 @@ main() {
         exit 0
     fi
     
-    log_warning "⚠️ ${PROXY_NAME} health check failed, attempting recovery..."
-    
-    # Attempt recovery
-    if attempt_recovery; then
-        log_success "🎉 ${PROXY_NAME} recovery successful!"
-        exit 0
-    else
-        log_error "❌ ${PROXY_NAME} recovery failed after $MAX_RESTART_ATTEMPTS attempts"
-        send_alert "${PROXY_NAME} server is down and recovery failed"
-        exit 1
-    fi
+    log_error "⚠️ ${PROXY_NAME} at ${PROXY_HOST}:${PROXY_PORT} is unreachable"
+    log_error "This process lives on the Serverspace VM, not this app host. SSH: ssh -i ~/.ssh/serverspace root@${PROXY_HOST}"
+    send_alert "${PROXY_NAME} server is down (${PROXY_HEALTH_URL})"
+    exit 1
 }
 
 # Handle command line arguments
