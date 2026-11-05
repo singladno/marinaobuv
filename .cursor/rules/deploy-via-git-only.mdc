@@ -1,0 +1,33 @@
+---
+description: Production deploy only via git push + GitHub Actions; never SSH/SCP hotfixes to the server
+alwaysApply: true
+---
+
+# Deploy via Git only
+
+## Hard rule
+
+Agents must **never** deploy or hot-patch production by copying files to the server.
+
+Forbidden unless the user explicitly overrides for a live outage:
+
+- `scp` / `rsync` of app or script files to the VM
+- `ssh` + editing `/var/www/marinaobuv/**` in place
+- Running deploy scripts against production from the agent session to “just fix it”
+- Committing on the server or `git push` from the server
+
+## Required path
+
+1. Change code locally in the repo
+2. Commit (when the user asks)
+3. Push to `main` (when the user asks) so **GitHub Actions** (`.github/workflows/deploy-pm2.yml`) deploys
+
+## Allowed SSH (ops only, not deploy)
+
+SSH to production is OK only for diagnosis and reversible ops that do not bypass git:
+
+- `df`, `pm2 ls`, `curl localhost`, reading logs
+- Restart VM / `pm2 restart` / nginx reload during an outage
+- One-shot cleanup that is already defined in repo scripts **after** those scripts landed via Actions
+
+If an emergency SSH edit was unavoidable, the agent must immediately mirror the same change into the git repo and get it committed/pushed so Actions becomes the source of truth again.

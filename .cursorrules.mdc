@@ -116,6 +116,7 @@ When working on this project:
 8. Handle errors gracefully
 9. Optimize performance with React patterns
 10. Keep components focused and maintainable
+11. **Never deploy to production via SSH/SCP.** Commit + push to git; GitHub Actions deploys. See `.cursor/rules/deploy-via-git-only.mdc`.
 
 ## Enforcement
 

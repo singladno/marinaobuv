@@ -160,6 +160,29 @@ pm2 save || true
 
 sudo journalctl --vacuum-size=200M || true
 
+# Cap systemd journal growth permanently
+if [ -d /etc/systemd/journald.conf.d ] || sudo mkdir -p /etc/systemd/journald.conf.d; then
+  sudo tee /etc/systemd/journald.conf.d/marinaobuv-size.conf >/dev/null <<'JEOF'
+[Journal]
+SystemMaxUse=200M
+RuntimeMaxUse=50M
+MaxRetentionSec=14day
+JEOF
+  sudo systemctl restart systemd-journald 2>/dev/null || true
+fi
+
+# App logrotate for cron/proxy logs
+if [ -f scripts/logrotate-marinaobuv.conf ]; then
+  sudo cp scripts/logrotate-marinaobuv.conf /etc/logrotate.d/marinaobuv
+  sudo chmod 644 /etc/logrotate.d/marinaobuv
+fi
+
+# One-shot safe disk cleanup after boot (non-fatal)
+if [ -x scripts/disk-cleanup.sh ] || [ -f scripts/disk-cleanup.sh ]; then
+  chmod +x scripts/disk-cleanup.sh scripts/disk-alert.sh 2>/dev/null || true
+  bash scripts/disk-cleanup.sh || true
+fi
+
 # Ensure Groq proxy port is open in firewall
 log "Ensuring Groq proxy port 3001 is open in firewall..."
 sudo ufw allow 3001/tcp || true
