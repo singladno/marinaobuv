@@ -73,7 +73,7 @@
     "logs:parse": "tail -f logs/parsing-cron.log",
     "logs:telegram": "tail -f logs/telegram-parser.log",
     "logs": "pm2 logs marinaobuv",
-    "playwright:install": "npx playwright install chromium",
+    "playwright:install": "npx playwright install chromium || true",
     "playwright:install:ci": "npx playwright install --with-deps chromium"
   },
   "dependencies": {
