@@ -35,7 +35,6 @@ import {
   TEXT_ANALYSIS_USER_PROMPT,
 } from '../../src/lib/prompts/text-analysis-prompts';
 import { normalizeSizeLabel } from '../../src/lib/utils/size-label';
-import { tryParseSizesFromText } from '../../src/lib/utils/parse-sizes-from-text';
 import { ensureMulticolorPackDescription } from '../../src/lib/utils/multicolor-pack-copy';
 import { mapSeason } from '../../src/lib/services/product-creation-mappers';
 import { getTextModel } from '../../src/lib/llm-models';
@@ -261,26 +260,23 @@ async function runWa(
   }
 
   if ('sizes' in exp || 'packPairs' in exp) {
-    const deterministic = tryParseSizesFromText(text);
-    if (deterministic?.sizes.length) {
-      actual.sizes = normalizeSizes(deterministic.sizes);
-      actual.packPairs = deterministic.packPairs;
+    const result = await groqJson(
+      groq,
+      `eval-sizes-${c.id}`,
+      generateSizesExtractionSystemPrompt(),
+      generateSizesExtractionUserPrompt(text),
+      0.1,
+      800
+    );
+    const sizes = normalizeSizes(result.sizes as SizeRow[] | undefined);
+    actual.sizes = sizes;
+    if (typeof result.packPairs === 'number') {
+      actual.packPairs = result.packPairs;
     } else {
-      const result = await groqJson(
-        groq,
-        `eval-sizes-${c.id}`,
-        generateSizesExtractionSystemPrompt(),
-        generateSizesExtractionUserPrompt(text),
-        0.3,
-        1000
-      );
-      const sizes = normalizeSizes(result.sizes as SizeRow[] | undefined);
-      actual.sizes = sizes;
-      const sum = sizes.reduce(
+      actual.packPairs = sizes.reduce(
         (acc, s) => acc + (Number.isFinite(s.count) ? s.count : 0),
         0
       );
-      actual.packPairs = sum;
     }
   }
 

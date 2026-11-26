@@ -420,7 +420,137 @@
         ]
       },
       "expected": {
-        "price": 675
+        "price": 675,
+        "sizes": [
+          { "size": "37", "count": 1 },
+          { "size": "38", "count": 2 },
+          { "size": "39", "count": 2 },
+          { "size": "40", "count": 2 },
+          { "size": "41", "count": 1 }
+        ],
+        "packPairs": 8
+      }
+    },
+    {
+      "id": "range-41-45-triple-mid-slash",
+      "active": true,
+      "pipeline": "wa",
+      "tags": ["sizes", "range", "prod-fail"],
+      "notes": "Прод Immers: Размер-41-45 42/43/44-Х2 → середина из трёх размеров ×2. Deterministic раньше не ловил.",
+      "source": {
+        "maxChat": "prod-parser-reject-2026-11-26"
+      },
+      "input": {
+        "text": "‼️‼️РАСПРОДАЖА‼️‼️\n⚡️ПРЕМИУМ КАЧЕСТВО⚡️\n💶Цена опт: 875₽\n🔖Размер- 41-45  42/43/44-Х2\n📦Коробка = 8пара\n🔥Качество ~ LUX ⚡️⚡️\n✨⚡️НАТУРАЛЬНЫЙ LUX⚡️✨\n📦Каждый пар в каробка оригинал \n Cotтовар в наличии ⚡️"
+      },
+      "expected": {
+        "price": 875,
+        "sizes": [
+          { "size": "41", "count": 1 },
+          { "size": "42", "count": 2 },
+          { "size": "43", "count": 2 },
+          { "size": "44", "count": 2 },
+          { "size": "45", "count": 1 }
+        ],
+        "packPairs": 8
+      }
+    },
+    {
+      "id": "range-41-45-triple-mid-dash",
+      "active": true,
+      "pipeline": "wa",
+      "tags": ["sizes", "range", "prod-fail"],
+      "notes": "Прод: Размер-41-45 42-43-44Х2 (тире вместо слэшей в mid).",
+      "source": {
+        "maxChat": "prod-parser-reject-2026-11-26"
+      },
+      "input": {
+        "text": "‼️‼️Распродажа‼️‼️\n💶Цена опт: 550₽\n🔖Размер-  41-45   42-43-44Х2\n📦Коробка = 8пара\n🔥Качество ~ LUX ⚡️⚡️\n📦Каждый пар в каробка оригинал \n Cotтовар в наличии"
+      },
+      "expected": {
+        "price": 550,
+        "sizes": [
+          { "size": "41", "count": 1 },
+          { "size": "42", "count": 2 },
+          { "size": "43", "count": 2 },
+          { "size": "44", "count": 2 },
+          { "size": "45", "count": 1 }
+        ],
+        "packPairs": 8
+      }
+    },
+    {
+      "id": "sizes-comma-list-dup-counts",
+      "active": true,
+      "pipeline": "wa",
+      "tags": ["sizes", "list", "prod-fail"],
+      "notes": "Прод: явный список с повторами как count — 41,42,43,43,44,44,45,46 = 8 пар.",
+      "source": {
+        "maxChat": "prod-parser-reject-2026-11-26"
+      },
+      "input": {
+        "text": "Новая модель мужские кроссовки \nСезон зима ❄️ мех \nРазмер 41,42,43,43,44,44,45,46.  8 пар \nКроссовок с замком идут \nМаломерки на размер \nСупер качество \nОпт цена 675₽"
+      },
+      "expected": {
+        "price": 675,
+        "sizes": [
+          { "size": "41", "count": 1 },
+          { "size": "42", "count": 1 },
+          { "size": "43", "count": 2 },
+          { "size": "44", "count": 2 },
+          { "size": "45", "count": 1 },
+          { "size": "46", "count": 1 }
+        ],
+        "packPairs": 8
+      }
+    },
+    {
+      "id": "sizes-slash-list-dup-counts",
+      "active": true,
+      "pipeline": "wa",
+      "tags": ["sizes", "list", "prod-fail"],
+      "notes": "Прод/типовой: 36/37/38/38/39/39/40/41 = 8 пар через дубли в списке.",
+      "source": {
+        "maxChat": "prod-parser-reject-2026-11-26"
+      },
+      "input": {
+        "text": "❗️❗️Супер распродажа ❗️❗️\n❄️ ЗИМА. Качество LUX🔥🔥\n❄️Размер 36/37/38/38/39/39/40/41\n❄️В Каробка 8. пар\n❄️цена 525₽ \n❄️  замша❗️\n❄️.  шерсть \n❄️Каждый пара В Каробка \n❄️Качество очень хорошие"
+      },
+      "expected": {
+        "price": 525,
+        "sizes": [
+          { "size": "36", "count": 1 },
+          { "size": "37", "count": 1 },
+          { "size": "38", "count": 2 },
+          { "size": "39", "count": 2 },
+          { "size": "40", "count": 1 },
+          { "size": "41", "count": 1 }
+        ],
+        "packPairs": 8
+      }
+    },
+    {
+      "id": "sizes-36-40-povtor-38",
+      "active": true,
+      "pipeline": "wa",
+      "tags": ["sizes", "povtor", "prod-fail"],
+      "notes": "Прод: Размер 36-40 38 повтор → 36(1) 37(1) 38(2) 39(1) 40(1), часто без явной коробки — здесь 6 пар.",
+      "source": {
+        "maxChat": "prod-parser-reject-2026-11-26"
+      },
+      "input": {
+        "text": "Распродажа \nНовогодние туфельки \nОптовая цена 499₽\nРазмер 36-40 38 повтор \nРазмер в размер \nВ оргинал коробке \nПыльник документы\nКоробка = 6пар"
+      },
+      "expected": {
+        "price": 499,
+        "sizes": [
+          { "size": "36", "count": 1 },
+          { "size": "37", "count": 1 },
+          { "size": "38", "count": 2 },
+          { "size": "39", "count": 1 },
+          { "size": "40", "count": 1 }
+        ],
+        "packPairs": 6
       }
     },
     {

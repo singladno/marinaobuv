@@ -40,7 +40,6 @@ import {
 import { normalizeToStandardColor } from '../constants/colors';
 import { readWaMulticolorPackFromAgLabels } from './multicolor-pack-detection';
 import { normalizeSizeRows } from '../utils/size-label';
-import { tryParseSizesFromText } from '../utils/parse-sizes-from-text';
 import { ensureMulticolorPackDescription } from '../utils/multicolor-pack-copy';
 import { sumSizeCounts } from '../utils/pack-pairs-from-text';
 import { logError, logger, logServerError } from '@/lib/server/logger';
@@ -755,6 +754,31 @@ export class GroqSequentialProcessor {
    * Extract sizes from text using separate LLM call with DB size variants
    * Sizes are loaded from pre-analyzed file (generated once by analyze-db-sizes.ts)
    */
+  private parseSizesJson(raw: string): {
+    sizes: Array<{ size: string; count: number }>;
+    packPairs: number | null;
+  } {
+    const unfenced = raw
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '');
+    const start = unfenced.indexOf('{');
+    const end = unfenced.lastIndexOf('}');
+    const slice =
+      start >= 0 && end > start ? unfenced.slice(start, end + 1) : unfenced;
+    const sizesResult = JSON.parse(slice) as {
+      sizes?: Array<{ size: string; count: number }>;
+      packPairs?: number | null;
+    };
+    return {
+      sizes: normalizeSizeRows(sizesResult.sizes || []),
+      packPairs:
+        typeof sizesResult.packPairs === 'number'
+          ? sizesResult.packPairs
+          : null,
+    };
+  }
+
   private async extractSizesWithGroq(
     productId: string,
     textContents: string
@@ -765,17 +789,6 @@ export class GroqSequentialProcessor {
     try {
       logger.debug(`📏 Extracting sizes for product ${productId}`);
 
-      const deterministic = tryParseSizesFromText(textContents);
-      if (deterministic?.sizes.length) {
-        logger.debug(
-          `📏 Deterministic sizes (${deterministic.source}) for ${productId}`
-        );
-        return {
-          sizes: normalizeSizeRows(deterministic.sizes),
-          packPairs: deterministic.packPairs,
-        };
-      }
-
       const groq = await this.initializeGroq();
       const response = await groqChatCompletion(
         groq,
@@ -784,7 +797,7 @@ export class GroqSequentialProcessor {
           messages: [
             {
               role: 'system',
-              content: generateSizesExtractionSystemPrompt(), // Loads sizes from file automatically
+              content: generateSizesExtractionSystemPrompt(),
             },
             {
               role: 'user',
@@ -792,8 +805,8 @@ export class GroqSequentialProcessor {
             },
           ],
           response_format: { type: 'json_object' },
-          temperature: 0.3, // Lower temperature for more consistent size extraction
-          max_tokens: 1000,
+          temperature: 0.1,
+          max_tokens: 800,
         },
         `sizes-extraction-${productId}`,
         {
@@ -804,7 +817,6 @@ export class GroqSequentialProcessor {
         }
       );
 
-      // Log token usage
       if ('usage' in response && response.usage) {
         getTokenLogger().log(
           'sizes-extraction',
@@ -817,45 +829,16 @@ export class GroqSequentialProcessor {
         );
       }
 
-      // Type guard
       if (!('choices' in response)) {
         throw new Error('Unexpected response type from Groq API');
       }
 
-      const sizesResult = JSON.parse(
-        response.choices[0].message.content || '{}'
-      );
-
-      const sizes = normalizeSizeRows(sizesResult.sizes || []);
-      if (sizes.length) {
-        return {
-          sizes,
-          packPairs: sizesResult.packPairs || null,
-        };
-      }
-
-      // LLM returned empty — last-chance deterministic retry (same helper)
-      const fallback = tryParseSizesFromText(textContents);
-      if (fallback?.sizes.length) {
-        return {
-          sizes: normalizeSizeRows(fallback.sizes),
-          packPairs: fallback.packPairs,
-        };
-      }
-
-      return { sizes: [], packPairs: sizesResult.packPairs || null };
+      return this.parseSizesJson(response.choices[0].message.content || '{}');
     } catch (error) {
       logServerError(
         `❌ Error extracting sizes for product ${productId}:`,
         error
       );
-      const fallback = tryParseSizesFromText(textContents);
-      if (fallback?.sizes.length) {
-        return {
-          sizes: normalizeSizeRows(fallback.sizes),
-          packPairs: fallback.packPairs,
-        };
-      }
       // Don't throw - return null to continue without sizes extraction
       return null;
     }
