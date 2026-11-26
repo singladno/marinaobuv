@@ -1,6 +1,7 @@
 import Groq from 'groq-sdk';
 import { prisma } from '../db-node';
 import { getGroqConfig } from '../groq-proxy-config';
+import { getTextModel, isAnyLlmConfigured } from '../llm-models';
 import { getTokenLogger } from '../utils/groq-token-logger';
 import { env } from '../env';
 import { logDebug, logger, logServerError } from '@/lib/server/logger';
@@ -31,14 +32,13 @@ export class GroqGroupingService {
   private textModel: string;
 
   constructor() {
-    if (!process.env.GROQ_API_KEY) {
-      throw new Error('GROQ_API_KEY is required');
+    if (!isAnyLlmConfigured()) {
+      throw new Error(
+        'LLM_API_KEY+LLM_BASE_URL, OPENROUTER_API_KEY, or GROQ_API_KEY is required'
+      );
     }
     // Prefer grouping-specific override, then generic text model.
-    this.textModel =
-      process.env.GROQ_GROUPING_MODEL ||
-      process.env.GROQ_TEXT_MODEL ||
-      'openai/gpt-oss-20b';
+    this.textModel = process.env.GROQ_GROUPING_MODEL?.trim() || getTextModel();
   }
 
   private async initializeGroq(): Promise<Groq> {
@@ -155,7 +155,10 @@ export class GroqGroupingService {
       }
 
       // Post-process groups: split if text is followed by image, then filter invalid groups
-      const processedGroups = await this.postProcessGroups(result.groups, messages);
+      const processedGroups = await this.postProcessGroups(
+        result.groups,
+        messages
+      );
 
       return processedGroups;
     } catch (error) {
@@ -249,7 +252,10 @@ export class GroqGroupingService {
       );
 
       // Post-process groups: split if text is followed by image, then filter invalid groups
-      const processedGroups = await this.postProcessGroups(result.groups, batch);
+      const processedGroups = await this.postProcessGroups(
+        result.groups,
+        batch
+      );
 
       logger.debug(
         `🔧 Post-processing: ${result.groups.length} → ${processedGroups.length} groups`
@@ -436,7 +442,9 @@ export class GroqGroupingService {
         `  ✅ Sequence validation: ${isValid} (allowed 2 changes for ${reason})`
       );
     } else {
-      logger.debug(`  ${isValid ? '✅' : '❌'} Sequence validation: ${isValid}`);
+      logger.debug(
+        `  ${isValid ? '✅' : '❌'} Sequence validation: ${isValid}`
+      );
     }
 
     return isValid;
@@ -475,7 +483,8 @@ export class GroqGroupingService {
         const type = msg.type || 'unknown';
         const fullText = msg.text || '';
         // Truncate text to first 200 characters to reduce token usage
-        const text = fullText.length > 200 ? fullText.substring(0, 200) + '...' : fullText;
+        const text =
+          fullText.length > 200 ? fullText.substring(0, 200) + '...' : fullText;
         const mediaUrl = msg.mediaUrl || '';
 
         // Determine if this is a text message or image message for clarity
@@ -727,7 +736,8 @@ export class GroqGroupingService {
             .filter(Boolean)
             .filter((msg: any) => {
               const isTextMessageType =
-                msg.type === 'textMessage' || msg.type === 'extendedTextMessage';
+                msg.type === 'textMessage' ||
+                msg.type === 'extendedTextMessage';
               return (
                 isTextMessageType ||
                 (msg.text &&

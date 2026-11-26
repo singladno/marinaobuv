@@ -35,23 +35,22 @@ import {
   TEXT_ANALYSIS_USER_PROMPT,
 } from '../../src/lib/prompts/text-analysis-prompts';
 import { normalizeSizeLabel } from '../../src/lib/utils/size-label';
+import { tryParseSizesFromText } from '../../src/lib/utils/parse-sizes-from-text';
 import { ensureMulticolorPackDescription } from '../../src/lib/utils/multicolor-pack-copy';
 import { mapSeason } from '../../src/lib/services/product-creation-mappers';
+import { getTextModel } from '../../src/lib/llm-models';
 
 const GOLDEN_PATH = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   'parser-golden-set.json'
 );
 const RETIRED_TEXT_MODELS = new Set(['llama-3.3-70b-versatile']);
-const PROD_TEXT_MODEL = 'openai/gpt-oss-20b';
 
 function resolveTextModel(): string {
-  const raw = process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b';
+  const raw = getTextModel();
   if (RETIRED_TEXT_MODELS.has(raw)) {
-    console.warn(
-      `GROQ_TEXT_MODEL=${raw} is retired; using ${PROD_TEXT_MODEL} (prod)`
-    );
-    return PROD_TEXT_MODEL;
+    console.warn(`Text model ${raw} is retired; using openai/gpt-oss-20b`);
+    return 'openai/gpt-oss-20b';
   }
   return raw;
 }
@@ -262,21 +261,27 @@ async function runWa(
   }
 
   if ('sizes' in exp || 'packPairs' in exp) {
-    const result = await groqJson(
-      groq,
-      `eval-sizes-${c.id}`,
-      generateSizesExtractionSystemPrompt(),
-      generateSizesExtractionUserPrompt(text),
-      0.3,
-      1000
-    );
-    const sizes = normalizeSizes(result.sizes as SizeRow[] | undefined);
-    actual.sizes = sizes;
-    const sum = sizes.reduce(
-      (acc, s) => acc + (Number.isFinite(s.count) ? s.count : 0),
-      0
-    );
-    actual.packPairs = sum;
+    const deterministic = tryParseSizesFromText(text);
+    if (deterministic?.sizes.length) {
+      actual.sizes = normalizeSizes(deterministic.sizes);
+      actual.packPairs = deterministic.packPairs;
+    } else {
+      const result = await groqJson(
+        groq,
+        `eval-sizes-${c.id}`,
+        generateSizesExtractionSystemPrompt(),
+        generateSizesExtractionUserPrompt(text),
+        0.3,
+        1000
+      );
+      const sizes = normalizeSizes(result.sizes as SizeRow[] | undefined);
+      actual.sizes = sizes;
+      const sum = sizes.reduce(
+        (acc, s) => acc + (Number.isFinite(s.count) ? s.count : 0),
+        0
+      );
+      actual.packPairs = sum;
+    }
   }
 
   if (

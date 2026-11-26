@@ -7,6 +7,7 @@ import {
 } from '@/lib/constants/colors';
 import { Groq } from 'groq-sdk';
 import { getGroqConfig } from '@/lib/groq-proxy-config';
+import { getVisionModel } from '@/lib/llm-models';
 import { groqChatCompletion } from './groq-api-wrapper';
 import { ModelConfigService } from './model-config-service';
 import { sleep } from '../../utils/retry';
@@ -37,15 +38,8 @@ export class PerImageColorService {
 
   private async initializeGroq(): Promise<Groq> {
     if (!this.groq) {
-      // Use same pattern as WA parser: proxy in prod, direct in dev
-      if (process.env.NODE_ENV === 'production') {
-        const groqConfig = await getGroqConfig();
-        this.groq = new Groq(groqConfig);
-      } else {
-        this.groq = new Groq({
-          apiKey: process.env.GROQ_API_KEY,
-        });
-      }
+      const groqConfig = await getGroqConfig();
+      this.groq = new Groq(groqConfig);
     }
     return this.groq;
   }
@@ -239,7 +233,7 @@ Return STRICT JSON with this shape:
 
             // Use Groq chat completions API (same as WA parser) with JSON mode
             const groq = await this.initializeGroq();
-            const model = ModelConfigService.getModelForTask('color');
+            const model = getVisionModel();
 
             const response = await groqChatCompletion(
               groq,
@@ -357,7 +351,10 @@ Return STRICT JSON with this shape:
             return; // batch done
           } catch (error) {
             lastError = error;
-            logServerError(`   ❌ Color analysis batch attempt ${attempt} failed:`, error);
+            logServerError(
+              `   ❌ Color analysis batch attempt ${attempt} failed:`,
+              error
+            );
             if (attempt < maxRetries) {
               const waitMs = Math.min(60_000, 1000 * 2 ** (attempt - 1));
               logger.debug(

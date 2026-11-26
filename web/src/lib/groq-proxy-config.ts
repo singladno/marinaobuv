@@ -47,26 +47,14 @@ export const createGroqProxyAgent = () => {
   return new HttpsProxyAgent(proxyUrl);
 };
 
-// Groq configuration - proxy only, no fallback
+/**
+ * LLM client config. Prefers LLM_API_KEY+LLM_BASE_URL (immers), then OpenRouter;
+ * otherwise Groq via Dubai proxy (legacy).
+ */
 export const getGroqConfig = async () => {
-  const useProxy = await isProxyAvailable();
-
-  if (!useProxy) {
-    throw new Error(
-      '❌ Groq proxy server is unavailable. Cannot proceed without proxy connection.'
-    );
-  }
-
-  logger.debug('🔄 Using Groq proxy server');
-  // Groq SDK appends /openai/v1 automatically, so baseURL should be just the proxy server
-  const baseURL = `${PROXY_CONFIG.protocol}://${PROXY_CONFIG.host}:${PROXY_CONFIG.port}${PROXY_CONFIG.path}`;
-
-  return {
-    apiKey: process.env.GROQ_API_KEY!,
-    baseURL: baseURL,
-    timeout: 30000,
-    maxRetries: 3,
-  };
+  const { getLlmClientConfig } = await import('@/lib/llm-client-config');
+  const { provider: _provider, ...config } = await getLlmClientConfig();
+  return config;
 };
 
 // Test Groq connection through proxy only

@@ -8,6 +8,7 @@ import { FixedColorMappingService } from './fixed-color-mapping-service';
 import { ParsingProgressService } from './parsing-progress-service';
 import { getCategoryTree, getLeafCategories } from '../catalog-categories';
 import { getGroqConfig } from '../groq-proxy-config';
+import { getTextModel, getVisionModel } from '../llm-models';
 import { uploadImage, getObjectKey, getPublicUrl } from '../storage';
 import { withRetry } from '../../utils/retry';
 import { getTokenLogger } from '../utils/groq-token-logger';
@@ -39,6 +40,7 @@ import {
 import { normalizeToStandardColor } from '../constants/colors';
 import { readWaMulticolorPackFromAgLabels } from './multicolor-pack-detection';
 import { normalizeSizeRows } from '../utils/size-label';
+import { tryParseSizesFromText } from '../utils/parse-sizes-from-text';
 import { ensureMulticolorPackDescription } from '../utils/multicolor-pack-copy';
 import { sumSizeCounts } from '../utils/pack-pairs-from-text';
 import { logError, logger, logServerError } from '@/lib/server/logger';
@@ -763,11 +765,22 @@ export class GroqSequentialProcessor {
     try {
       logger.debug(`📏 Extracting sizes for product ${productId}`);
 
+      const deterministic = tryParseSizesFromText(textContents);
+      if (deterministic?.sizes.length) {
+        logger.debug(
+          `📏 Deterministic sizes (${deterministic.source}) for ${productId}`
+        );
+        return {
+          sizes: normalizeSizeRows(deterministic.sizes),
+          packPairs: deterministic.packPairs,
+        };
+      }
+
       const groq = await this.initializeGroq();
       const response = await groqChatCompletion(
         groq,
         {
-          model: process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+          model: getTextModel(),
           messages: [
             {
               role: 'system',
@@ -795,7 +808,7 @@ export class GroqSequentialProcessor {
       if ('usage' in response && response.usage) {
         getTokenLogger().log(
           'sizes-extraction',
-          process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+          getTextModel(),
           response.usage,
           {
             productId,
@@ -813,15 +826,36 @@ export class GroqSequentialProcessor {
         response.choices[0].message.content || '{}'
       );
 
-      return {
-        sizes: normalizeSizeRows(sizesResult.sizes || []),
-        packPairs: sizesResult.packPairs || null,
-      };
+      const sizes = normalizeSizeRows(sizesResult.sizes || []);
+      if (sizes.length) {
+        return {
+          sizes,
+          packPairs: sizesResult.packPairs || null,
+        };
+      }
+
+      // LLM returned empty — last-chance deterministic retry (same helper)
+      const fallback = tryParseSizesFromText(textContents);
+      if (fallback?.sizes.length) {
+        return {
+          sizes: normalizeSizeRows(fallback.sizes),
+          packPairs: fallback.packPairs,
+        };
+      }
+
+      return { sizes: [], packPairs: sizesResult.packPairs || null };
     } catch (error) {
       logServerError(
         `❌ Error extracting sizes for product ${productId}:`,
         error
       );
+      const fallback = tryParseSizesFromText(textContents);
+      if (fallback?.sizes.length) {
+        return {
+          sizes: normalizeSizeRows(fallback.sizes),
+          packPairs: fallback.packPairs,
+        };
+      }
       // Don't throw - return null to continue without sizes extraction
       return null;
     }
@@ -841,7 +875,7 @@ export class GroqSequentialProcessor {
       const response = await groqChatCompletion(
         groq,
         {
-          model: process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+          model: getTextModel(),
           messages: [
             {
               role: 'system',
@@ -869,7 +903,7 @@ export class GroqSequentialProcessor {
       if ('usage' in response && response.usage) {
         getTokenLogger().log(
           'price-extraction',
-          process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+          getTextModel(),
           response.usage,
           {
             productId,
@@ -921,7 +955,7 @@ export class GroqSequentialProcessor {
       const response = await groqChatCompletion(
         groq,
         {
-          model: process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+          model: getTextModel(),
           messages: [
             {
               role: 'system',
@@ -949,7 +983,7 @@ export class GroqSequentialProcessor {
       if ('usage' in response && response.usage) {
         getTokenLogger().log(
           'gender-extraction',
-          process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+          getTextModel(),
           response.usage,
           {
             productId,
@@ -1067,7 +1101,7 @@ export class GroqSequentialProcessor {
       const response = await groqChatCompletion(
         groq,
         {
-          model: process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+          model: getTextModel(),
           messages: [
             {
               role: 'system',
@@ -1096,17 +1130,12 @@ export class GroqSequentialProcessor {
 
       // Log token usage (response is ChatCompletion, not Stream)
       if ('usage' in response && response.usage) {
-        getTokenLogger().log(
-          'text-analysis',
-          process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
-          response.usage,
-          {
-            productId,
-            messageCount: messageIds.length,
-            imageCount: imageUrls.length,
-            textLength: textContents.length,
-          }
-        );
+        getTokenLogger().log('text-analysis', getTextModel(), response.usage, {
+          productId,
+          messageCount: messageIds.length,
+          imageCount: imageUrls.length,
+          textLength: textContents.length,
+        });
       }
 
       // Type guard: ensure it's ChatCompletion, not Stream
@@ -1160,7 +1189,7 @@ export class GroqSequentialProcessor {
       // Prepare GPT debug data
       const gptRequest = JSON.stringify(
         {
-          model: process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+          model: getTextModel(),
           messages: [
             {
               role: 'system',
@@ -1478,7 +1507,7 @@ export class GroqSequentialProcessor {
           const response = await groqChatCompletion(
             groq,
             {
-              model: process.env.GROQ_VISION_MODEL || 'qwen/qwen3.6-27b',
+              model: getVisionModel(),
               messages: [
                 {
                   role: 'system',
@@ -1515,7 +1544,7 @@ export class GroqSequentialProcessor {
           if ('usage' in response && response.usage) {
             getTokenLogger().log(
               'image-analysis',
-              process.env.GROQ_VISION_MODEL || 'qwen/qwen3.6-27b',
+              getVisionModel(),
               response.usage,
               {
                 productId,
@@ -1590,7 +1619,7 @@ export class GroqSequentialProcessor {
           const categoryResponse = await groqChatCompletion(
             groq,
             {
-              model: process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+              model: getTextModel(),
               messages: [
                 {
                   role: 'system',
@@ -1622,7 +1651,7 @@ export class GroqSequentialProcessor {
           if ('usage' in categoryResponse && categoryResponse.usage) {
             getTokenLogger().log(
               'category-analysis',
-              process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+              getTextModel(),
               categoryResponse.usage,
               {
                 productId,

@@ -1,5 +1,6 @@
 import Groq from 'groq-sdk';
 import { groqChatCompletion } from './groq-api-wrapper';
+import { getTextModel } from '../llm-models';
 import { getTokenLogger } from '../utils/groq-token-logger';
 import { logger } from '@/lib/server/logger';
 
@@ -40,7 +41,7 @@ export async function detectMulticolorPackWithGroq(
   const trimmed = text.length > 12000 ? text.slice(0, 12000) : text;
 
   try {
-    const model = process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b';
+    const model = getTextModel();
     const response = await groqChatCompletion(
       groq,
       {

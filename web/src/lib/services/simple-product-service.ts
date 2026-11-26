@@ -14,6 +14,7 @@ import {
 } from '../provider-utils';
 import { getCategoryTree, type CategoryNode } from '../catalog-categories';
 import { getGroqConfig } from '../groq-proxy-config';
+import { getTextModel } from '../llm-models';
 import { getTokenLogger } from '../utils/groq-token-logger';
 import Groq from 'groq-sdk';
 import { logger, logServerError } from '@/lib/server/logger';
@@ -731,7 +732,7 @@ Return JSON:
 }`;
 
       const response = await groq.chat.completions.create({
-        model: process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+        model: getTextModel(),
         messages: [
           {
             role: 'system',
@@ -751,7 +752,7 @@ Return JSON:
       if (response.usage) {
         getTokenLogger().log(
           'category-classification',
-          process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+          getTextModel(),
           response.usage,
           {
             categoryPromptLength: categoryPrompt.length,

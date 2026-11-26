@@ -81,11 +81,22 @@ const schema = z
     OPENAI_BASE_URL: z.string().url().optional(),
     OPENAI_PROXY: z.string().optional(),
 
-    // Groq API
+    // Preferred: immers / any OpenAI-compatible (LLM_API_KEY + LLM_BASE_URL)
+    LLM_API_KEY: z.string().optional(),
+    LLM_BASE_URL: z.string().url().optional(),
+    // immers | openai — path rewrite for Groq SDK (/openai/v1/...)
+    LLM_URL_STYLE: z.string().optional(),
+    // Model overrides (also accept legacy GROQ_* names)
+    LLM_TEXT_MODEL: z.string().optional(),
+    LLM_VISION_MODEL: z.string().optional(),
+
+    // OpenRouter (optional)
+    OPENROUTER_API_KEY: z.string().optional(),
+    OPENROUTER_BASE_URL: z.string().url().optional(),
+
+    // Groq API (legacy fallback)
     GROQ_API_KEY: z.string().optional(),
-    // Vision/image analysis model (default: qwen/qwen3.6-27b; must support image input)
     GROQ_VISION_MODEL: z.string().optional(),
-    // Text-only tasks: category, WhatsApp/Telegram text parse (default: openai/gpt-oss-20b)
     GROQ_TEXT_MODEL: z.string().optional(),
     GROQ_PROXY_HOST: z.string().optional(),
     GROQ_PROXY_PORT: z.string().optional(),
@@ -261,15 +272,25 @@ const raw = {
   YC_IAM_TOKEN: process.env.YC_IAM_TOKEN,
   YC_API_KEY: process.env.YC_API_KEY,
 
-  // OpenAI Vision
-  // Always use GROQ_API_KEY for OpenAI-compatible clients (e.g. Groq Responses API)
-  // so OPENAI_API_KEY is effectively an alias of GROQ_API_KEY across the app.
-  OPENAI_API_KEY: process.env.GROQ_API_KEY,
+  // OpenAI-compatible: prefer LLM_*, then OpenRouter, else Groq
+  OPENAI_API_KEY:
+    process.env.LLM_API_KEY ||
+    process.env.OPENROUTER_API_KEY ||
+    process.env.GROQ_API_KEY,
   OPENAI_VISION_MODEL: process.env.OPENAI_VISION_MODEL,
-  OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+  OPENAI_BASE_URL: process.env.LLM_BASE_URL || process.env.OPENAI_BASE_URL,
   OPENAI_PROXY: process.env.OPENAI_PROXY,
 
-  // Groq API
+  LLM_API_KEY: process.env.LLM_API_KEY,
+  LLM_BASE_URL: process.env.LLM_BASE_URL,
+  LLM_URL_STYLE: process.env.LLM_URL_STYLE,
+  LLM_TEXT_MODEL: process.env.LLM_TEXT_MODEL,
+  LLM_VISION_MODEL: process.env.LLM_VISION_MODEL,
+
+  OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+  OPENROUTER_BASE_URL: process.env.OPENROUTER_BASE_URL,
+
+  // Groq API (legacy)
   GROQ_API_KEY: process.env.GROQ_API_KEY,
   GROQ_VISION_MODEL: process.env.GROQ_VISION_MODEL,
   GROQ_TEXT_MODEL: process.env.GROQ_TEXT_MODEL,

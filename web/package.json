@@ -45,6 +45,8 @@
     "telegram:test": "tsx scripts/test-telegram-parser.ts",
     "eval:parser": "tsx scripts/eval/eval-parser-golden-set.ts",
     "eval:parser:check": "tsx scripts/eval/eval-parser-golden-set.ts --check",
+    "eval:vision": "tsx scripts/eval/eval-vision-ladder.ts",
+    "eval:vision:ladder": "tsx scripts/eval/eval-vision-ladder.ts --ladder",
     "eval:snapshot": "tsx scripts/eval/snapshot-parser-case.ts",
     "telegram:backfill": "tsx src/scripts/backfill-telegram-channel.ts",
     "telegram:cron": "tsx src/scripts/telegram-parser-cron.ts",

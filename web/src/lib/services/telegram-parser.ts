@@ -16,6 +16,7 @@ import {
   type TelegramChannelConfig,
   type TelegramParserProfile,
 } from '../telegram-channels';
+import { getTextModel } from '../llm-models';
 
 interface TelegramMessageGroup {
   messageIds: string[];
@@ -600,7 +601,7 @@ export class TelegramParser {
       const response = await groqChatCompletion(
         groq,
         {
-          model: process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+          model: getTextModel(),
           messages: [
             {
               role: 'system',

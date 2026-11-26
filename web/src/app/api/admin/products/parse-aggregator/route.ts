@@ -18,6 +18,7 @@ import {
   type ImageColorResult,
 } from '@/lib/services/per-image-color-service';
 import { getGroqConfig } from '@/lib/groq-proxy-config';
+import { getTextModel, getVisionModel } from '@/lib/llm-models';
 import { getCategoryTree, getLeafCategories } from '@/lib/catalog-categories';
 import { groqChatCompletion } from '@/lib/services/groq-api-wrapper';
 import {
@@ -373,7 +374,7 @@ export async function POST(req: NextRequest) {
     const analysisResponse = await groqChatCompletion(
       groq,
       {
-        model: process.env.GROQ_VISION_MODEL || 'qwen/qwen3.6-27b',
+        model: getVisionModel(),
         messages: [
           {
             role: 'system',
@@ -604,7 +605,7 @@ export async function POST(req: NextRequest) {
         const categoryResponse = await groqChatCompletion(
           categoryGroq,
           {
-            model: process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-20b',
+            model: getTextModel(),
             messages: [
               {
                 role: 'system',
