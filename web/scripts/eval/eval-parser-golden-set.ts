@@ -19,13 +19,9 @@ import Groq from 'groq-sdk';
 import { getGroqConfig } from '../../src/lib/groq-proxy-config';
 import { groqChatCompletion } from '../../src/lib/services/groq-api-wrapper';
 import {
-  PRICE_EXTRACTION_SYSTEM_PROMPT,
-  PRICE_EXTRACTION_USER_PROMPT,
-} from '../../src/lib/prompts/price-extraction-prompts';
-import {
-  GENDER_EXTRACTION_SYSTEM_PROMPT,
-  GENDER_EXTRACTION_USER_PROMPT,
-} from '../../src/lib/prompts/gender-extraction-prompts';
+  COMBINED_FIELDS_EXTRACTION_SYSTEM_PROMPT,
+  COMBINED_FIELDS_EXTRACTION_USER_PROMPT,
+} from '../../src/lib/prompts/combined-fields-extraction-prompts';
 import {
   generateSizesExtractionSystemPrompt,
   generateSizesExtractionUserPrompt,
@@ -38,6 +34,8 @@ import { normalizeSizeLabel } from '../../src/lib/utils/size-label';
 import { ensureMulticolorPackDescription } from '../../src/lib/utils/multicolor-pack-copy';
 import { mapSeason } from '../../src/lib/services/product-creation-mappers';
 import { getTextModel } from '../../src/lib/llm-models';
+import { parseCombinedFieldsJson } from '../../src/lib/utils/parse-combined-fields';
+import { sumSizeCounts } from '../../src/lib/utils/pack-pairs-from-text';
 
 const GOLDEN_PATH = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -232,34 +230,45 @@ async function runWa(
   const actual: Actual = {};
   const exp = c.expected;
 
-  if ('price' in exp) {
-    const result = await groqJson(
+  if ('price' in exp || 'gender' in exp) {
+    // Same combined price+gender call as production.
+    const response = await groqChatCompletion(
       groq,
-      `eval-price-${c.id}`,
-      PRICE_EXTRACTION_SYSTEM_PROMPT,
-      PRICE_EXTRACTION_USER_PROMPT(text),
-      0,
-      500
+      {
+        model: MODEL,
+        messages: [
+          {
+            role: 'system',
+            content: COMBINED_FIELDS_EXTRACTION_SYSTEM_PROMPT,
+          },
+          {
+            role: 'user',
+            content: COMBINED_FIELDS_EXTRACTION_USER_PROMPT(text),
+          },
+        ],
+        response_format: { type: 'json_object' },
+        temperature: 0,
+        max_tokens: 2000,
+      },
+      `eval-combined-${c.id}`,
+      GROQ_RETRY
     );
-    actual.price = typeof result.price === 'number' ? result.price : null;
-  }
-
-  if ('gender' in exp) {
-    const result = await groqJson(
-      groq,
-      `eval-gender-${c.id}`,
-      GENDER_EXTRACTION_SYSTEM_PROMPT,
-      GENDER_EXTRACTION_USER_PROMPT(text),
-      0.2,
-      500
-    );
-    actual.gender =
-      result.gender === 'MALE' || result.gender === 'FEMALE'
-        ? result.gender
-        : null;
+    if (!('choices' in response)) {
+      throw new Error(`Unexpected Groq response for eval-combined-${c.id}`);
+    }
+    const rawContent = response.choices[0].message.content;
+    if (!rawContent) {
+      throw new Error(
+        `Empty combined content for ${c.id} (finish=${(response.choices[0] as { finish_reason?: string }).finish_reason})`
+      );
+    }
+    const fields = parseCombinedFieldsJson(rawContent);
+    if ('price' in exp) actual.price = fields.price;
+    if ('gender' in exp) actual.gender = fields.gender;
   }
 
   if ('sizes' in exp || 'packPairs' in exp) {
+    // Dedicated sizes prompt (same as production).
     const result = await groqJson(
       groq,
       `eval-sizes-${c.id}`,
@@ -270,14 +279,7 @@ async function runWa(
     );
     const sizes = normalizeSizes(result.sizes as SizeRow[] | undefined);
     actual.sizes = sizes;
-    if (typeof result.packPairs === 'number') {
-      actual.packPairs = result.packPairs;
-    } else {
-      actual.packPairs = sizes.reduce(
-        (acc, s) => acc + (Number.isFinite(s.count) ? s.count : 0),
-        0
-      );
-    }
+    actual.packPairs = sumSizeCounts(sizes);
   }
 
   if (

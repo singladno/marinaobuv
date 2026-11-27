@@ -1,6 +1,8 @@
 import Groq from 'groq-sdk';
 import { withRetry, type RetryOptions } from '@/utils/retry';
 import { logger } from '@/lib/server/logger';
+import { llmRateLimiter } from '@/lib/llm-rate-limiter';
+import { sleep } from '@/utils/retry';
 
 /**
  * Groq API Error Types
@@ -185,9 +187,30 @@ export async function executeGroqCall<T>(
       throw new Error('Operation aborted');
     }
 
-    // Execute the Groq API call
-    const result = await operation(signal);
-    return result;
+    await llmRateLimiter.acquire();
+    if (signal.aborted) {
+      throw new Error('Operation aborted');
+    }
+
+    try {
+      return await operation(signal);
+    } catch (error) {
+      // Brief pause for short Retry-After; long windows fail fast upstream.
+      const retryAfter = getRetryAfterSeconds(error);
+      if (
+        retryAfter != null &&
+        retryAfter > 0 &&
+        retryAfter <= 120 &&
+        isGroqRetryableError(error)
+      ) {
+        const waitMs = Math.min(retryAfter * 1000, maxDelayMs);
+        logger.warn(
+          `⚠️ LLM Retry-After=${retryAfter}s — sleeping ${waitMs}ms before retry`
+        );
+        await sleep(waitMs);
+      }
+      throw error;
+    }
   }, retryOptions);
 }
 
