@@ -13,6 +13,21 @@ export interface GroqAPIError {
   };
   status?: number;
   statusCode?: number;
+  headers?: Headers | Record<string, string>;
+}
+
+/** Parse Retry-After (seconds) from LLM/proxy error headers when present. */
+export function getRetryAfterSeconds(error: unknown): number | null {
+  const headers = (error as GroqAPIError)?.headers;
+  if (!headers) return null;
+  const raw =
+    typeof (headers as Headers).get === 'function'
+      ? (headers as Headers).get('retry-after')
+      : (headers as Record<string, string>)['retry-after'] ||
+        (headers as Record<string, string>)['Retry-After'];
+  if (!raw) return null;
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 }
 
 /**
@@ -29,8 +44,15 @@ export function isGroqRetryableError(error: unknown): boolean {
   // Retry on 503 (over capacity) - Groq explicitly says to back off exponentially
   if (status === 503) return true;
 
-  // Retry on 429 (rate limit)
-  if (status === 429) return true;
+  // 429 with a long Retry-After (Immers/Groq quota window) must fail fast —
+  // otherwise cron spins for hours on the same products.
+  if (status === 429) {
+    const retryAfter = getRetryAfterSeconds(error);
+    if (retryAfter != null && retryAfter > 120) {
+      return false;
+    }
+    return true;
+  }
 
   // Retry on 5xx server errors
   if (status && status >= 500 && status < 600) return true;
@@ -109,6 +131,13 @@ export async function executeGroqCall<T>(
             `⚠️ Groq API over capacity - will retry with exponential backoff`
           );
         } else if (message.includes('rate limit')) {
+          const retryAfter = getRetryAfterSeconds(error);
+          if (retryAfter != null && retryAfter > 120) {
+            logger.warn(
+              `⚠️ LLM rate limit Retry-After=${retryAfter}s — failing fast (no multi-hour spin)`
+            );
+            return false;
+          }
           logger.warn(`⚠️ Groq API rate limit - will retry with backoff`);
         } else if (
           message.includes('context deadline exceeded') ||
