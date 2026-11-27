@@ -5,6 +5,7 @@
 
 import { env } from './env';
 import { logger, logServerError } from '@/lib/server/logger';
+import { telegramFetch } from './telegram-proxy-fetch';
 
 interface TelegramMessage {
   message_id: number;
@@ -63,7 +64,7 @@ export class TelegramFetcher {
    */
   async getFileUrl(fileId: string): Promise<string | null> {
     try {
-      const response = await fetch(
+      const response = await telegramFetch(
         `${this.apiUrl}/getFile?file_id=${fileId}`
       );
       const data: TelegramApiResponse<{ file_path: string }> =
@@ -108,7 +109,7 @@ export class TelegramFetcher {
         // Use getUpdates for bot messages or getChatHistory for channels
         // For channels, we need to use a different approach
         // Since we're parsing a channel, we'll use getUpdates and filter by chat
-        const response = await fetch(
+        const response = await telegramFetch(
           `${this.apiUrl}/getUpdates?offset=${offset}&limit=${limit}&timeout=10`
         );
 
@@ -192,7 +193,7 @@ export class TelegramFetcher {
 
     // For public channels, we can use getChat to get chat info first
     try {
-      const chatResponse = await fetch(
+      const chatResponse = await telegramFetch(
         `${this.apiUrl}/getChat?chat_id=@${normalizedUsername}`
       );
       const chatData: TelegramApiResponse<any> = await chatResponse.json();
@@ -207,7 +208,7 @@ export class TelegramFetcher {
 
       // Now fetch updates and filter by chat_id
       while (true) {
-        const response = await fetch(
+        const response = await telegramFetch(
           `${this.apiUrl}/getUpdates?offset=${offset}&limit=${limit}&timeout=10`
         );
 

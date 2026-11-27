@@ -26,6 +26,8 @@ const PROFILE_DEFAULT_NAMES: Record<TelegramParserProfile, string> = {
 export function normalizeChannelId(channelId: string): string {
   const trimmed = channelId.trim();
   if (!trimmed) return trimmed;
+  // Fix mistaken "@-100…" / "@3681…" from env (numeric ids must not have @).
+  if (/^@-?\d+$/.test(trimmed)) return trimmed.slice(1);
   if (trimmed.startsWith('@')) return trimmed;
   if (trimmed.startsWith('-100') || /^-?\d+$/.test(trimmed)) return trimmed;
   return `@${trimmed}`;

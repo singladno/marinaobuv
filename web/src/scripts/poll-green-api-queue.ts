@@ -14,9 +14,18 @@ async function receiveOnce(baseUrl: string): Promise<IncomingWebhook | null> {
   const url = `${baseUrl}/ReceiveNotification/${env.GREEN_API_TOKEN}`;
   const res = await fetch(url, { method: 'GET' });
   if (!res.ok) return null;
-  const data = await res.json();
+  // Green API returns HTTP 200 with an empty body when the queue is empty.
+  const text = await res.text();
+  if (!text.trim()) return null;
+  let data: IncomingWebhook | null;
+  try {
+    data = JSON.parse(text) as IncomingWebhook | null;
+  } catch {
+    console.error('ReceiveNotification: invalid JSON', text.slice(0, 200));
+    return null;
+  }
   if (!data || !data.receiptId) return null;
-  return data as IncomingWebhook;
+  return data;
 }
 
 async function deleteReceipt(
