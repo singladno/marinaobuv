@@ -118,7 +118,7 @@ export class TelegramParser {
     amount: number | null;
   } {
     if (profile === 'cosmetics') {
-      // "цена :ряд 4 шт 360" / "Цена:ряд 2 шт 260 рубль"
+      // SABBI: "цена :ряд 4 шт 360" / "Цена:ряд 2 шт 260 рубль"
       const rowPattern = /ряд\s*(\d+)\s*шт\s*(\d+)/i;
       const rowMatch = text.match(rowPattern);
       if (rowMatch) {
@@ -127,7 +127,10 @@ export class TelegramParser {
         const price = amount > 0 ? Math.round(boxPrice / amount) : boxPrice;
         return { price, boxPrice, amount };
       }
-      const priceOnly = text.match(/(?:цена|price)\s*[:：]?\s*(\d+)/i);
+      // GEGEMOON / plain: "Цена- 99₽", "Цена: 85", "цена 99"
+      const priceOnly = text.match(
+        /(?:цена|price)\s*[-–—:：]?\s*(\d+)\s*[₽руб]?/i
+      );
       if (priceOnly) {
         return {
           price: parseInt(priceOnly[1], 10),
@@ -640,19 +643,19 @@ export class TelegramParser {
         isActive: true, // Activate product after successful GROQ analysis
       };
 
-      // Update prices if provided by GROQ
-      // Cosmetics: sell at channel price (no markup). Flowers: +30%.
+      // Update prices if provided by GROQ — sell = buy × 1.3 for all TG profiles
       if (analysisResult.unitPrice) {
         const originalPrice = analysisResult.unitPrice;
-        const sellPrice =
-          profile === 'cosmetics' ? originalPrice : originalPrice * 1.3;
+        const sellPrice = originalPrice * 1.3;
         updateData.buyPrice = originalPrice;
         updateData.pricePair = sellPrice;
       }
       // Note: boxPrice is not used for Telegram products, we only use unitPrice
 
-      // Update sizes if provided by GROQ (stored as JSON array)
-      if (analysisResult.sizes && Array.isArray(analysisResult.sizes)) {
+      // Cosmetics: always 24 pcs per position (channel "ряд N шт" is only for unitPrice)
+      if (profile === 'cosmetics') {
+        updateData.sizes = [{ size: 'шт', count: 24 }];
+      } else if (analysisResult.sizes && Array.isArray(analysisResult.sizes)) {
         updateData.sizes = analysisResult.sizes.map((s: any) => ({
           size: s.size,
           count: s.count || 1,
@@ -803,10 +806,9 @@ export class TelegramParser {
     const { price, description } = parsedData;
     const defaultCategory = await this.resolveCategory(channel.profile);
 
-    // Cosmetics: sell at channel price (no markup). Flowers: +30%.
+    // Sell = buy × 1.3 for all TG profiles (flowers / cosmetics / household)
     const originalPrice = price || 0;
-    const sellPrice =
-      channel.profile === 'cosmetics' ? originalPrice : originalPrice * 1.3;
+    const sellPrice = originalPrice * 1.3;
 
     // Create product with temporary name (will be updated by GROQ)
     const product = await this.prisma.product.create({
@@ -822,6 +824,10 @@ export class TelegramParser {
         description: description.substring(0, 2000),
         source: 'TG' as ProductSource,
         measurementUnit: 'PIECES',
+        // Cosmetics: fixed pack qty 24 (export qty = sum of sizes counts)
+        ...(channel.profile === 'cosmetics'
+          ? { sizes: [{ size: 'шт', count: 24 }] }
+          : {}),
         sourceMessageIds: group.messageIds,
         isActive: false,
         batchProcessingStatus: 'pending', // Will be updated after GROQ analysis

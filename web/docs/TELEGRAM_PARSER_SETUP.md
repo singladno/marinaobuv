@@ -24,7 +24,7 @@ Add these to your `.env` file:
 # Multi-channel Telegram parser (recommended)
 # Format: @channel:profile or @channel:profile:Label or -100…:profile:Label
 # Profiles: flowers | cosmetics | household
-TELEGRAM_CHANNELS=@your_flowers_channel:flowers:32-61/63,@dilshod_cosmetica:cosmetics:SABBI,-1004211535264:household:Парсинг на сайт
+TELEGRAM_CHANNELS=@your_flowers_channel:flowers:32-61/63,@dilshod_cosmetica:cosmetics:SABBI,@gegemoonofficialopt:cosmetics:GEGEMOON,-1004211535264:household:Парсинг на сайт
 
 # Legacy single channel (used only if TELEGRAM_CHANNELS is unset; profile=flowers)
 # TELEGRAM_CHANNEL_ID=@your_channel_username
@@ -102,7 +102,7 @@ The parser will automatically fall back to Bot API mode if MTProto credentials a
 3. **One post at a time**: download media → create product → GROQ → next
 4. **Profile**:
    - `flowers` — price `180₽×20шт＝3600Руб`, flower GROQ prompts, category `flowers`, sell = buy × 1.3
-   - `cosmetics` — price `ряд 4 шт 360`, cosmetics GROQ prompts, category `cosmetics`, sell = channel price (no markup)
+   - `cosmetics` — price `ряд 4 шт 360`, cosmetics GROQ prompts, category `cosmetics`, sell = buy × 1.3, fixed sizes qty 24
    - `household` — price `Цена: 750 ₽` + `N набор(ов)`, place `Место:` / `Пав. … - лин.…`, phone `Тел:`, household GROQ prompts, category `Хозтовары`, sell = buy × 1.3
 5. **Product Creation**: `source: TG`, unit `PIECES`
 
