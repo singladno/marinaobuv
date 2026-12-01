@@ -40,11 +40,36 @@ async function main() {
   }
 
   const username = channel.replace(/^@/, '');
+  const proxyUrl = process.env.TELEGRAM_PROXY?.trim();
+  const clientOptions: Record<string, unknown> = {
+    connectionRetries: 5,
+    // Match telegram-mtproto-fetcher: prefer WSS unless SOCKS proxy is set
+    useWSS: !proxyUrl,
+  };
+  if (proxyUrl) {
+    const parsed = new URL(proxyUrl);
+    const socksType = parsed.protocol.includes('socks4') ? 4 : 5;
+    clientOptions.proxy = {
+      ip: parsed.hostname,
+      port: parseInt(parsed.port || '1080', 10),
+      socksType,
+      username: parsed.username
+        ? decodeURIComponent(parsed.username)
+        : undefined,
+      password: parsed.password
+        ? decodeURIComponent(parsed.password)
+        : undefined,
+    };
+    console.log(
+      `Using SOCKS${socksType} proxy ${parsed.hostname}:${parsed.port || 1080}`
+    );
+  }
+
   const client = new TelegramClient(
     new StringSession(env.TELEGRAM_SESSION_STRING),
     parseInt(env.TELEGRAM_API_ID, 10),
     env.TELEGRAM_API_HASH,
-    { connectionRetries: 5 }
+    clientOptions as any
   );
 
   await client.connect();
