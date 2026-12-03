@@ -191,6 +191,22 @@ export class TelegramMTProtoFetcher {
     }
   }
 
+  private withTimeout<T>(
+    promise: Promise<T>,
+    ms: number,
+    label: string
+  ): Promise<T> {
+    return Promise.race([
+      promise,
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error(`${label} timed out after ${ms / 1000}s`)),
+          ms
+        )
+      ),
+    ]);
+  }
+
   private async resolveChannelEntity(channelUsername: string): Promise<any> {
     if (!this.client) {
       throw new Error('Client not connected');
@@ -200,36 +216,61 @@ export class TelegramMTProtoFetcher {
     const cached = this.channelEntityCache.get(normalizedUsername);
     if (cached) return cached;
 
+    const findInDialogs = async (match: (d: any) => boolean) => {
+      // Full dialog sync often hangs on flaky SOCKS — keep a hard ceiling.
+      const dialogs = await this.withTimeout(
+        this.client!.getDialogs({ limit: 200 }),
+        45_000,
+        `getDialogs(${normalizedUsername})`
+      );
+      return dialogs.find(match)?.entity;
+    };
+
     let entity;
     if (
       normalizedUsername.startsWith('-100') ||
       /^-?\d+$/.test(normalizedUsername)
     ) {
-      const dialogs = await this.client.getDialogs();
-      const channelIdStr = normalizedUsername.replace('-100', '');
-      const dialog = dialogs.find(d => {
-        if (d.isChannel && d.entity) {
-          const entityId = (d.entity as any).id;
-          if (entityId) {
-            return entityId.toString() === channelIdStr;
+      const channelIdStr = normalizedUsername.replace(/^-100/, '');
+      // Prefer direct getEntity — avoids scanning all dialogs (hang source).
+      try {
+        const peerId = Number(normalizedUsername);
+        entity = await this.withTimeout(
+          this.client.getEntity(
+            Number.isSafeInteger(peerId) ? peerId : channelIdStr
+          ),
+          30_000,
+          `getEntity(${normalizedUsername})`
+        );
+      } catch (err) {
+        logger.warn(
+          `[Telegram MTProto] getEntity(${normalizedUsername}) failed, falling back to dialogs: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        entity = await findInDialogs(d => {
+          if (d.isChannel && d.entity) {
+            const entityId = (d.entity as any).id;
+            return entityId != null && entityId.toString() === channelIdStr;
           }
-        }
-        return false;
-      });
+          return false;
+        });
+      }
 
-      if (dialog?.entity) {
-        entity = dialog.entity;
-      } else {
+      if (!entity) {
         throw new Error(
           `Channel with ID ${normalizedUsername} not found in your dialogs. Make sure you're subscribed to it.`
         );
       }
     } else {
       try {
-        entity = await this.client.getEntity(normalizedUsername);
+        entity = await this.withTimeout(
+          this.client.getEntity(normalizedUsername),
+          30_000,
+          `getEntity(@${normalizedUsername})`
+        );
       } catch {
-        const dialogs = await this.client.getDialogs();
-        const dialog = dialogs.find(d => {
+        entity = await findInDialogs(d => {
           if (d.isChannel) {
             const username = (d.entity as any).username;
             return (
@@ -238,21 +279,13 @@ export class TelegramMTProtoFetcher {
           }
           return false;
         });
-
-        if (dialog?.entity) {
-          entity = dialog.entity;
-        } else {
-          throw new Error(
-            `Channel @${normalizedUsername} not found. Make sure you're subscribed to it.`
-          );
-        }
       }
-    }
 
-    if (!entity) {
-      throw new Error(
-        `Channel ${normalizedUsername} not found. Make sure you're subscribed to it.`
-      );
+      if (!entity) {
+        throw new Error(
+          `Channel @${normalizedUsername} not found. Make sure you're subscribed to it.`
+        );
+      }
     }
 
     this.channelEntityCache.set(normalizedUsername, entity);

@@ -9,6 +9,7 @@ import { TelegramParser } from '../lib/services/telegram-parser';
 import { ParsingCoordinator } from '../lib/services/parsing-coordinator';
 import { ParsingProgressService } from '../lib/services/parsing-progress-service';
 import { getTelegramChannels } from '../lib/telegram-channels';
+import { telegramMTProtoFetcher } from '../lib/telegram-mtproto-fetcher';
 
 async function main() {
   console.log('🚀 Starting Telegram Parser Cron Job...');
@@ -40,6 +41,9 @@ async function main() {
     let totalMessages = 0;
     let totalProducts = 0;
 
+    // Per-channel ceiling so a hung SOCKS/WS channel cannot skip the rest of cron.
+    const CHANNEL_TIMEOUT_MS = 20 * 60 * 1000;
+
     for (const channel of channels) {
       console.log(`\n📡 Parsing ${channel.id} (${channel.profile})...`);
 
@@ -54,7 +58,20 @@ async function main() {
       progressService.setParsingHistoryId(parsingHistoryId);
 
       try {
-        const result = await parser.parseChannel(channel, { hoursBack: 48 });
+        const result = await Promise.race([
+          parser.parseChannel(channel, { hoursBack: 48 }),
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `Channel ${channel.id} timed out after ${CHANNEL_TIMEOUT_MS / 60000} min`
+                  )
+                ),
+              CHANNEL_TIMEOUT_MS
+            )
+          ),
+        ]);
 
         await progressService.updateProgress({
           status: 'completed',
@@ -70,6 +87,12 @@ async function main() {
         );
       } catch (error) {
         console.error(`❌ Error parsing ${channel.id}:`, error);
+        // Drop hung GramJS session so the next channel can reconnect cleanly.
+        try {
+          await telegramMTProtoFetcher.disconnect();
+        } catch {
+          /* ignore */
+        }
         await progressService.updateProgress({
           status: 'failed',
           errorMessage:
