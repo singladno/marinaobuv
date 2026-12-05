@@ -36,6 +36,8 @@ interface TelegramMessageGroup {
 interface ParsedProductData {
   location: string | null;
   price: number | null;
+  /** Explicit sell price when post has «Продажа N» (household). */
+  sellPrice: number | null;
   boxPrice: number | null;
   amount: number | null;
   description: string;
@@ -107,13 +109,14 @@ export class TelegramParser {
    * Parse price and amount from message text (profile-aware).
    * Flowers: "180₽×20шт＝3600Руб."
    * Cosmetics: "цена :ряд 4 шт 360" → amount=4, boxPrice=360, unit price=90
-   * Household: "Цена: 750 ₽" + "5 наборов"
+   * Household: "цена 50" + "30 штук", or "Закупка 60 / Продажа 85" + "24 шт"
    */
   private parsePriceAndAmount(
     text: string,
     profile: TelegramParserProfile
   ): {
     price: number | null;
+    sellPrice: number | null;
     boxPrice: number | null;
     amount: number | null;
   } {
@@ -125,7 +128,7 @@ export class TelegramParser {
         const amount = parseInt(rowMatch[1], 10);
         const boxPrice = parseInt(rowMatch[2], 10);
         const price = amount > 0 ? Math.round(boxPrice / amount) : boxPrice;
-        return { price, boxPrice, amount };
+        return { price, sellPrice: null, boxPrice, amount };
       }
       // GEGEMOON / plain: "Цена- 99₽", "Цена: 85", "цена 99"
       const priceOnly = text.match(
@@ -134,20 +137,44 @@ export class TelegramParser {
       if (priceOnly) {
         return {
           price: parseInt(priceOnly[1], 10),
+          sellPrice: null,
           boxPrice: null,
           amount: 1,
         };
       }
-      return { price: null, boxPrice: null, amount: null };
+      return { price: null, sellPrice: null, boxPrice: null, amount: null };
     }
 
     if (profile === 'household') {
-      const priceMatch = text.match(/(?:цена|price)\s*[:：]?\s*(\d+)/i);
-      const amountMatch = text.match(/(\d+)\s*набор/i);
+      // Qty: "30 штук" / "24 шт" / "5 наборов"
+      const pieceMatch = text.match(/(\d+)\s*шт(?:ук[аи]?)?/i);
+      const packMatch = text.match(/(\d+)\s*набор/i);
+      const amount = pieceMatch
+        ? parseInt(pieceMatch[1], 10)
+        : packMatch
+          ? parseInt(packMatch[1], 10)
+          : null;
+
+      // Explicit buy/sell pair takes priority over plain «цена»
+      const buyMatch = text.match(/закупка\s*[:：]?\s*(\d+)/i);
+      const sellMatch = text.match(/продажа\s*[:：]?\s*(\d+)/i);
+      if (buyMatch && sellMatch) {
+        return {
+          price: parseInt(buyMatch[1], 10),
+          sellPrice: parseInt(sellMatch[1], 10),
+          boxPrice: null,
+          amount,
+        };
+      }
+
+      const priceMatch = text.match(
+        /(?:цена|price)\s*[-–—:：]?\s*(\d+)/i
+      );
       return {
         price: priceMatch ? parseInt(priceMatch[1], 10) : null,
+        sellPrice: null,
         boxPrice: null,
-        amount: amountMatch ? parseInt(amountMatch[1], 10) : null,
+        amount,
       };
     }
 
@@ -185,7 +212,7 @@ export class TelegramParser {
       }
     }
 
-    return { price, boxPrice, amount };
+    return { price, sellPrice: null, boxPrice, amount };
   }
 
   /**
@@ -643,18 +670,47 @@ export class TelegramParser {
         isActive: true, // Activate product after successful GROQ analysis
       };
 
-      // Update prices if provided by GROQ — sell = buy × 1.3 for all TG profiles
-      if (analysisResult.unitPrice) {
+      // Prefer regex parse for household qty/prices; Groq fills the rest
+      const parsedFromText =
+        profile === 'household'
+          ? this.parsePriceAndAmount(textContent, 'household')
+          : null;
+
+      if (parsedFromText?.price != null) {
+        updateData.buyPrice = parsedFromText.price;
+        updateData.pricePair =
+          parsedFromText.sellPrice != null
+            ? parsedFromText.sellPrice
+            : parsedFromText.price * 1.3;
+      } else if (analysisResult.unitPrice) {
+        // Default: sell = buy × 1.3 (flowers / cosmetics / household without Закупка/Продажа)
         const originalPrice = analysisResult.unitPrice;
-        const sellPrice = originalPrice * 1.3;
+        const sellFromGroq =
+          typeof analysisResult.sellPrice === 'number'
+            ? analysisResult.sellPrice
+            : originalPrice * 1.3;
         updateData.buyPrice = originalPrice;
-        updateData.pricePair = sellPrice;
+        updateData.pricePair = sellFromGroq;
       }
       // Note: boxPrice is not used for Telegram products, we only use unitPrice
 
       // Cosmetics: always 24 pcs per position (channel "ряд N шт" is only for unitPrice)
       if (profile === 'cosmetics') {
         updateData.sizes = [{ size: 'шт', count: 24 }];
+      } else if (profile === 'household') {
+        const qty =
+          parsedFromText?.amount ??
+          (typeof analysisResult.amount === 'number'
+            ? analysisResult.amount
+            : null);
+        if (qty != null && qty > 0) {
+          updateData.sizes = [{ size: 'шт', count: qty }];
+        } else if (analysisResult.sizes && Array.isArray(analysisResult.sizes)) {
+          updateData.sizes = analysisResult.sizes.map((s: any) => ({
+            size: s.size,
+            count: s.count || 1,
+          }));
+        }
       } else if (analysisResult.sizes && Array.isArray(analysisResult.sizes)) {
         updateData.sizes = analysisResult.sizes.map((s: any) => ({
           size: s.size,
@@ -803,12 +859,20 @@ export class TelegramParser {
     providerId: string,
     channel: TelegramChannelConfig
   ): Promise<string> {
-    const { price, description } = parsedData;
+    const { price, sellPrice: explicitSell, amount, description } = parsedData;
     const defaultCategory = await this.resolveCategory(channel.profile);
 
-    // Sell = buy × 1.3 for all TG profiles (flowers / cosmetics / household)
+    // Sell = explicit «Продажа» when present, else buy × 1.3
     const originalPrice = price || 0;
-    const sellPrice = originalPrice * 1.3;
+    const sellPrice =
+      explicitSell != null ? explicitSell : originalPrice * 1.3;
+
+    const sizesForCreate =
+      channel.profile === 'cosmetics'
+        ? [{ size: 'шт', count: 24 }]
+        : channel.profile === 'household' && amount != null && amount > 0
+          ? [{ size: 'шт', count: amount }]
+          : undefined;
 
     // Create product with temporary name (will be updated by GROQ)
     const product = await this.prisma.product.create({
@@ -824,10 +888,7 @@ export class TelegramParser {
         description: description.substring(0, 2000),
         source: 'TG' as ProductSource,
         measurementUnit: 'PIECES',
-        // Cosmetics: fixed pack qty 24 (export qty = sum of sizes counts)
-        ...(channel.profile === 'cosmetics'
-          ? { sizes: [{ size: 'шт', count: 24 }] }
-          : {}),
+        ...(sizesForCreate ? { sizes: sizesForCreate } : {}),
         sourceMessageIds: group.messageIds,
         isActive: false,
         batchProcessingStatus: 'pending', // Will be updated after GROQ analysis
@@ -1210,10 +1271,8 @@ export class TelegramParser {
 
           const location = this.extractLocation(group.text, channel.profile);
           const phone = this.extractPhone(group.text);
-          const { price, boxPrice, amount } = this.parsePriceAndAmount(
-            group.text,
-            channel.profile
-          );
+          const { price, sellPrice, boxPrice, amount } =
+            this.parsePriceAndAmount(group.text, channel.profile);
 
           const providerUsername =
             group.authorUsername || chatId.replace(/^@/, '');
@@ -1224,12 +1283,15 @@ export class TelegramParser {
             phone
           );
 
-          console.log(`  → creating product (price=${price ?? 'n/a'})...`);
+          console.log(
+            `  → creating product (price=${price ?? 'n/a'}, qty=${amount ?? 'n/a'})...`
+          );
           const productId = await this.createProductFromGroup(
             group,
             {
               location,
               price,
+              sellPrice,
               boxPrice,
               amount,
               description: group.text,
