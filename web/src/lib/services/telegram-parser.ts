@@ -5,7 +5,10 @@
 
 import { PrismaClient, ProductSource } from '@prisma/client';
 import { telegramFetcher } from '../telegram-fetcher';
-import { telegramMTProtoFetcher } from '../telegram-mtproto-fetcher';
+import {
+  isAuthKeyDuplicated,
+  telegramMTProtoFetcher,
+} from '../telegram-mtproto-fetcher';
 import { createSlug, generateArticleNumber } from './product-creation-mappers';
 import { env } from '../env';
 import { uploadImage, getObjectKey, getPublicUrl } from '../storage';
@@ -1176,25 +1179,60 @@ export class TelegramParser {
           await telegramMTProtoFetcher.connect();
           mtprotoConnected = true;
 
-          for await (const batch of telegramMTProtoFetcher.iterateChannelMessageBatches(
-            chatId,
-            monthsBack != null ? { monthsBack } : hoursBack
-          )) {
-            for (const msg of batch) {
-              const saved = await this.upsertTelegramMessage(
-                msg,
-                channel,
-                chatId
-              );
-              savedMessages.push(saved);
+          const fetchBatches = async () => {
+            for await (const batch of telegramMTProtoFetcher.iterateChannelMessageBatches(
+              chatId,
+              monthsBack != null ? { monthsBack } : hoursBack
+            )) {
+              for (const msg of batch) {
+                const saved = await this.upsertTelegramMessage(
+                  msg,
+                  channel,
+                  chatId
+                );
+                savedMessages.push(saved);
+              }
             }
+          };
+
+          try {
+            await fetchBatches();
+          } catch (firstError) {
+            if (!isAuthKeyDuplicated(firstError)) throw firstError;
+
+            // Session conflict: drop client, wait, reconnect once (do not Bot-API-fallback).
+            logServerError(
+              '[Telegram Parser] AUTH_KEY_DUPLICATED — recreating MTProto client and retrying once:',
+              firstError
+            );
+            await telegramMTProtoFetcher.forceDestroy();
+            mtprotoConnected = false;
+            await new Promise(r => setTimeout(r, 5000));
+            await telegramMTProtoFetcher.connect({ forceNew: true });
+            mtprotoConnected = true;
+            savedMessages.length = 0;
+            await fetchBatches();
           }
         } catch (error) {
+          // Private / numeric channels are not reachable via Bot API — surface the real error.
+          const isPublicUsername =
+            chatId.startsWith('@') && !/^@-?\d+$/.test(chatId);
+          if (
+            monthsBack != null ||
+            isAuthKeyDuplicated(error) ||
+            !isPublicUsername
+          ) {
+            logServerError(
+              '[Telegram Parser] MTProto fetch failed (no Bot API fallback):',
+              error
+            );
+            throw error;
+          }
+
           logServerError(
             '[Telegram Parser] MTProto fetch failed, falling back to Bot API:',
             error
           );
-          if (monthsBack != null) throw error;
 
           const botMessages =
             await telegramFetcher.fetchChannelMessagesByUsername(

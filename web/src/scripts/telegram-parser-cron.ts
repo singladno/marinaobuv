@@ -1,9 +1,10 @@
 /**
  * Telegram Parser Cron Job
- * Runs every 24 hours to parse messages from all configured Telegram channels
+ * Runs every 4 hours to parse messages from all configured Telegram channels
  */
 
 import './load-env';
+import { closeSync, openSync, unlinkSync, writeFileSync } from 'fs';
 import { scriptPrisma as prisma } from '../lib/script-db';
 import { TelegramParser } from '../lib/services/telegram-parser';
 import { ParsingCoordinator } from '../lib/services/parsing-coordinator';
@@ -11,8 +12,36 @@ import { ParsingProgressService } from '../lib/services/parsing-progress-service
 import { getTelegramChannels } from '../lib/telegram-channels';
 import { telegramMTProtoFetcher } from '../lib/telegram-mtproto-fetcher';
 
+const LOCK_PATH = '/tmp/marinaobuv-telegram-parser.lock';
+
+function tryAcquireLock(): boolean {
+  try {
+    const fd = openSync(LOCK_PATH, 'wx');
+    writeFileSync(fd, `${process.pid}\n${new Date().toISOString()}\n`);
+    closeSync(fd);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function releaseLock(): void {
+  try {
+    unlinkSync(LOCK_PATH);
+  } catch {
+    /* ignore */
+  }
+}
+
 async function main() {
   console.log('🚀 Starting Telegram Parser Cron Job...');
+
+  if (!tryAcquireLock()) {
+    console.log(
+      '⏸️ Another telegram-parser process holds the lock — skipping to avoid AUTH_KEY_DUPLICATED'
+    );
+    return;
+  }
 
   const channels = getTelegramChannels();
   if (channels.length === 0) {
@@ -89,7 +118,7 @@ async function main() {
         console.error(`❌ Error parsing ${channel.id}:`, error);
         // Drop hung GramJS session so the next channel can reconnect cleanly.
         try {
-          await telegramMTProtoFetcher.disconnect();
+          await telegramMTProtoFetcher.forceDestroy();
         } catch {
           /* ignore */
         }
@@ -110,7 +139,13 @@ async function main() {
     console.error('❌ Error in Telegram Parser:', error);
     throw error;
   } finally {
+    try {
+      await telegramMTProtoFetcher.forceDestroy();
+    } catch {
+      /* ignore */
+    }
     await prisma.$disconnect();
+    releaseLock();
   }
 }
 
@@ -121,8 +156,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       console.log('✅ Telegram Parser finished');
       process.exit(0);
     })
-    .catch(error => {
+    .catch(async error => {
       console.error('❌ Telegram Parser failed:', error);
+      try {
+        await telegramMTProtoFetcher.forceDestroy();
+      } catch {
+        /* ignore */
+      }
+      releaseLock();
       process.exit(1);
     });
 }

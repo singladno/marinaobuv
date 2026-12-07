@@ -54,6 +54,12 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+/** Telegram rejects a second live connection with the same user session. */
+export function isAuthKeyDuplicated(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return /AUTH_KEY_DUPLICATED/i.test(msg);
+}
+
 function messageDateSeconds(msg: Api.Message): number {
   if (!msg.date) return 0;
   if (typeof msg.date === 'object' && 'getTime' in msg.date) {
@@ -88,107 +94,156 @@ export class TelegramMTProtoFetcher {
     this.sessionString = env.TELEGRAM_SESSION_STRING || null;
   }
 
-  async connect(): Promise<void> {
-    if (this.client && this.client.connected) {
+  /**
+   * Hard-drop the GramJS client so the next connect() does not hit
+   * AUTH_KEY_DUPLICATED from a half-dead update loop / SOCKS socket.
+   */
+  async forceDestroy(): Promise<void> {
+    const client = this.client;
+    this.client = null;
+    this.channelEntityCache.clear();
+    if (!client) return;
+
+    try {
+      await Promise.race([
+        (async () => {
+          try {
+            await client.disconnect();
+          } catch {
+            /* ignore */
+          }
+          try {
+            await client.destroy();
+          } catch {
+            /* ignore */
+          }
+        })(),
+        sleep(5_000),
+      ]);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async connect(options: { forceNew?: boolean } = {}): Promise<void> {
+    if (this.client?.connected && !options.forceNew) {
       return;
     }
 
-    const stringSession = new StringSession(this.sessionString || '');
-    const proxyUrl = process.env.TELEGRAM_PROXY?.trim();
-    // Yandex Cloud blocks Telegram DC TCP/80. Prefer WSS/443; SOCKS via TELEGRAM_PROXY if set.
-    // autoReconnect must be off for cron: otherwise GramJS hangs for hours after ETIMEDOUT.
-    const clientOptions: ConstructorParameters<typeof TelegramClient>[3] = {
-      connectionRetries: 3,
-      requestRetries: 3,
-      downloadRetries: 3,
-      timeout: 20,
-      useWSS: !proxyUrl,
-      autoReconnect: false,
-    };
-    if (proxyUrl) {
-      const parsed = new URL(proxyUrl);
-      const socksType = parsed.protocol.includes('socks4') ? 4 : 5;
-      clientOptions.proxy = {
-        ip: parsed.hostname,
-        port: Number(parsed.port) || 1080,
-        socksType,
-        username: parsed.username
-          ? decodeURIComponent(parsed.username)
-          : undefined,
-        password: parsed.password
-          ? decodeURIComponent(parsed.password)
-          : undefined,
+    // Always tear down before a new session — leftover clients cause AUTH_KEY_DUPLICATED.
+    await this.forceDestroy();
+
+    const attemptConnect = async (): Promise<void> => {
+      const stringSession = new StringSession(this.sessionString || '');
+      const proxyUrl = process.env.TELEGRAM_PROXY?.trim();
+      // Yandex Cloud blocks Telegram DC TCP/80. Prefer WSS/443; SOCKS via TELEGRAM_PROXY if set.
+      // autoReconnect must be off for cron: otherwise GramJS hangs for hours after ETIMEDOUT.
+      const clientOptions: ConstructorParameters<typeof TelegramClient>[3] = {
+        connectionRetries: 3,
+        requestRetries: 3,
+        downloadRetries: 3,
+        timeout: 20,
+        useWSS: !proxyUrl,
+        autoReconnect: false,
       };
-      logger.info(
-        `[Telegram MTProto] Using SOCKS${socksType} proxy ${parsed.hostname}:${parsed.port || 1080}`
-      );
-    }
-
-    this.client = new TelegramClient(
-      stringSession,
-      this.apiId,
-      this.apiHash,
-      clientOptions
-    );
-
-    const CONNECT_MS = 90_000;
-    await Promise.race([
-      this.client.connect(),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () =>
-            reject(
-              new Error(
-                `Telegram connect timed out after ${CONNECT_MS / 1000}s (WSS 443)`
-              )
-            ),
-          CONNECT_MS
-        )
-      ),
-    ]);
-
-    if (!(await this.client.checkAuthorization())) {
-      logger.debug(
-        '[Telegram MTProto] Not authorized. Starting authentication...'
-      );
-      await this.client.sendCode(
-        {
-          apiId: this.apiId,
-          apiHash: this.apiHash,
-        },
-        this.phone
-      );
-
-      const code = process.env.TELEGRAM_AUTH_CODE;
-      if (!code) {
-        throw new Error(
-          'TELEGRAM_AUTH_CODE is required for first-time authentication. ' +
-            'Run the script interactively or set TELEGRAM_AUTH_CODE in environment.'
+      if (proxyUrl) {
+        const parsed = new URL(proxyUrl);
+        const socksType = parsed.protocol.includes('socks4') ? 4 : 5;
+        clientOptions.proxy = {
+          ip: parsed.hostname,
+          port: Number(parsed.port) || 1080,
+          socksType,
+          username: parsed.username
+            ? decodeURIComponent(parsed.username)
+            : undefined,
+          password: parsed.password
+            ? decodeURIComponent(parsed.password)
+            : undefined,
+        };
+        logger.info(
+          `[Telegram MTProto] Using SOCKS${socksType} proxy ${parsed.hostname}:${parsed.port || 1080}`
         );
       }
 
-      await this.client.invoke(
-        new Api.auth.SignIn({
-          phoneNumber: this.phone,
-          phoneCodeHash: '',
-          phoneCode: code,
-        })
+      this.client = new TelegramClient(
+        stringSession,
+        this.apiId,
+        this.apiHash,
+        clientOptions
       );
 
-      const newSessionString = this.client.session.save() as unknown as string;
-      logger.debug(
-        `[Telegram MTProto] Session string (save this to TELEGRAM_SESSION_STRING): ${newSessionString}`
+      const CONNECT_MS = 90_000;
+      await Promise.race([
+        this.client.connect(),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `Telegram connect timed out after ${CONNECT_MS / 1000}s (WSS 443)`
+                )
+              ),
+            CONNECT_MS
+          )
+        ),
+      ]);
+
+      if (!(await this.client.checkAuthorization())) {
+        logger.debug(
+          '[Telegram MTProto] Not authorized. Starting authentication...'
+        );
+        await this.client.sendCode(
+          {
+            apiId: this.apiId,
+            apiHash: this.apiHash,
+          },
+          this.phone
+        );
+
+        const code = process.env.TELEGRAM_AUTH_CODE;
+        if (!code) {
+          throw new Error(
+            'TELEGRAM_AUTH_CODE is required for first-time authentication. ' +
+              'Run the script interactively or set TELEGRAM_AUTH_CODE in environment.'
+          );
+        }
+
+        await this.client.invoke(
+          new Api.auth.SignIn({
+            phoneNumber: this.phone,
+            phoneCodeHash: '',
+            phoneCode: code,
+          })
+        );
+
+        const newSessionString = this.client.session.save() as unknown as string;
+        logger.debug(
+          `[Telegram MTProto] Session string (save this to TELEGRAM_SESSION_STRING): ${newSessionString}`
+        );
+      } else {
+        logger.debug('[Telegram MTProto] Already authorized');
+      }
+    };
+
+    try {
+      await attemptConnect();
+    } catch (error) {
+      if (!isAuthKeyDuplicated(error)) {
+        await this.forceDestroy();
+        throw error;
+      }
+
+      logger.warn(
+        '[Telegram MTProto] AUTH_KEY_DUPLICATED on connect — destroying and retrying once after 5s'
       );
-    } else {
-      logger.debug('[Telegram MTProto] Already authorized');
+      await this.forceDestroy();
+      await sleep(5_000);
+      await attemptConnect();
     }
   }
 
   async disconnect(): Promise<void> {
-    if (this.client) {
-      await this.client.disconnect();
-      this.client = null;
-    }
+    await this.forceDestroy();
   }
 
   private withTimeout<T>(
@@ -243,6 +298,7 @@ export class TelegramMTProtoFetcher {
           `getEntity(${normalizedUsername})`
         );
       } catch (err) {
+        if (isAuthKeyDuplicated(err)) throw err;
         logger.warn(
           `[Telegram MTProto] getEntity(${normalizedUsername}) failed, falling back to dialogs: ${
             err instanceof Error ? err.message : String(err)
