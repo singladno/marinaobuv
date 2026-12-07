@@ -84,9 +84,9 @@ async function main() {
   );
 
   await client.connect();
-  console.log('✅ Connected — waiting for QR scan (up to 3 minutes)\n');
+  console.log('✅ Connected — waiting for QR scan (up to 10 minutes)\n');
 
-  const deadline = Date.now() + 3 * 60_000;
+  const deadline = Date.now() + 10 * 60_000;
   let lastUrl = '';
 
   await client.signInUserWithQrCode(
