@@ -233,12 +233,26 @@ export class TelegramMTProtoFetcher {
         throw error;
       }
 
+      // Telegram may keep the previous DC socket alive for ~30s (esp. via SOCKS).
+      // If retry still fails, the StringSession is usually burned and must be re-authed.
       logger.warn(
-        '[Telegram MTProto] AUTH_KEY_DUPLICATED on connect — destroying and retrying once after 5s'
+        '[Telegram MTProto] AUTH_KEY_DUPLICATED on connect — destroying and retrying once after 30s'
       );
       await this.forceDestroy();
-      await sleep(5_000);
-      await attemptConnect();
+      await sleep(30_000);
+      try {
+        await attemptConnect();
+      } catch (retryError) {
+        await this.forceDestroy();
+        if (isAuthKeyDuplicated(retryError)) {
+          throw new Error(
+            'TELEGRAM_SESSION_STRING is invalidated (AUTH_KEY_DUPLICATED). ' +
+              'Re-auth on the prod host only (npx tsx scripts/setup-telegram-auth.ts) ' +
+              'and update TELEGRAM_SESSION_STRING. Do not use the same session from laptop + server.'
+          );
+        }
+        throw retryError;
+      }
     }
   }
 

@@ -50,10 +50,48 @@ async function main() {
   console.log(`📱 Phone: ${phone}`);
   console.log(`🔑 API ID: ${apiId}\n`);
 
-  const stringSession = new StringSession(sessionString);
-  const client = new TelegramClient(stringSession, apiId, apiHash, {
+  // Always start from an empty session when re-authing — a burned
+  // AUTH_KEY_DUPLICATED string cannot be reused.
+  const startFresh =
+    process.argv.includes('--fresh') ||
+    process.env.TELEGRAM_AUTH_FRESH === '1';
+  const effectiveSession = startFresh ? '' : sessionString;
+  if (startFresh) {
+    console.log('♻️  --fresh: ignoring existing TELEGRAM_SESSION_STRING\n');
+  }
+
+  const stringSession = new StringSession(effectiveSession);
+  const proxyUrl = process.env.TELEGRAM_PROXY?.trim();
+  const clientOptions: ConstructorParameters<typeof TelegramClient>[3] = {
     connectionRetries: 5,
-  });
+    useWSS: !proxyUrl,
+    autoReconnect: false,
+  };
+  if (proxyUrl) {
+    const parsed = new URL(proxyUrl);
+    const socksType = parsed.protocol.includes('socks4') ? 4 : 5;
+    clientOptions.proxy = {
+      ip: parsed.hostname,
+      port: Number(parsed.port) || 1080,
+      socksType,
+      username: parsed.username
+        ? decodeURIComponent(parsed.username)
+        : undefined,
+      password: parsed.password
+        ? decodeURIComponent(parsed.password)
+        : undefined,
+    };
+    console.log(
+      `🌐 Using SOCKS${socksType} proxy ${parsed.hostname}:${parsed.port || 1080}\n`
+    );
+  }
+
+  const client = new TelegramClient(
+    stringSession,
+    apiId,
+    apiHash,
+    clientOptions
+  );
 
   try {
     await client.connect();
