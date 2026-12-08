@@ -26,10 +26,6 @@ import {
   CATEGORY_ANALYSIS_USER_PROMPT,
 } from '../prompts/category-analysis-prompts';
 import {
-  COMBINED_FIELDS_EXTRACTION_SYSTEM_PROMPT,
-  COMBINED_FIELDS_EXTRACTION_USER_PROMPT,
-} from '../prompts/combined-fields-extraction-prompts';
-import {
   generateSizesExtractionSystemPrompt,
   generateSizesExtractionUserPrompt,
 } from '../prompts/sizes-extraction-prompts';
@@ -38,10 +34,6 @@ import { readWaMulticolorPackFromAgLabels } from './multicolor-pack-detection';
 import { normalizeSizeRows } from '../utils/size-label';
 import { ensureMulticolorPackDescription } from '../utils/multicolor-pack-copy';
 import { sumSizeCounts } from '../utils/pack-pairs-from-text';
-import {
-  parseCombinedFieldsJson,
-  type CombinedFieldsResult,
-} from '../utils/parse-combined-fields';
 import { logError, logger, logServerError } from '@/lib/server/logger';
 
 export class GroqSequentialProcessor {
@@ -776,85 +768,6 @@ export class GroqSequentialProcessor {
   }
 
   /**
-   * Extract price + gender in one LLM call (was 2 separate calls).
-   * Sizes stay on extractSizesWithGroq — that prompt is quality-critical.
-   */
-  private async extractCombinedFieldsWithGroq(
-    productId: string,
-    textContents: string
-  ): Promise<CombinedFieldsResult | null> {
-    try {
-      logger.debug(
-        `📦 Extracting combined fields (price/gender) for product ${productId}`
-      );
-
-      const groq = await this.initializeGroq();
-      const response = await groqChatCompletion(
-        groq,
-        {
-          model: getTextModel(),
-          messages: [
-            {
-              role: 'system',
-              content: COMBINED_FIELDS_EXTRACTION_SYSTEM_PROMPT,
-            },
-            {
-              role: 'user',
-              content: COMBINED_FIELDS_EXTRACTION_USER_PROMPT(textContents),
-            },
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0,
-          // gpt-oss spends completion tokens on reasoning; keep headroom for JSON.
-          max_tokens: 2000,
-        },
-        `combined-fields-${productId}`,
-        {
-          maxRetries: 5,
-          baseDelayMs: 2000,
-          maxDelayMs: 60000,
-          timeoutMs: 120000,
-        }
-      );
-
-      if ('usage' in response && response.usage) {
-        getTokenLogger().log(
-          'combined-fields-extraction',
-          getTextModel(),
-          response.usage,
-          {
-            productId,
-            textLength: textContents.length,
-          }
-        );
-      }
-
-      if (!('choices' in response)) {
-        throw new Error('Unexpected response type from Groq API');
-      }
-
-      const rawContent = response.choices[0].message.content;
-      if (!rawContent) {
-        throw new Error(
-          `Empty combined-fields content (finish=${(response.choices[0] as { finish_reason?: string }).finish_reason})`
-        );
-      }
-
-      const fields = parseCombinedFieldsJson(rawContent);
-      logger.debug(
-        `✅ Combined fields for ${productId}: price=${fields.price}, gender=${fields.gender}`
-      );
-      return fields;
-    } catch (error) {
-      logServerError(
-        `❌ Error extracting combined fields for product ${productId}:`,
-        error
-      );
-      return null;
-    }
-  }
-
-  /**
    * Extract sizes with the dedicated (battle-tested) sizes prompt.
    */
   private async extractSizesWithGroq(
@@ -978,21 +891,13 @@ export class GroqSequentialProcessor {
     );
 
     try {
-      // Step 1: price + gender in one call (was 2)
-      const combined = await this.extractCombinedFieldsWithGroq(
-        productId,
-        textContents
-      );
-      const extractedPrice = combined?.price ?? null;
-      const extractedGender = combined?.gender ?? null;
-
-      // Step 2: sizes via dedicated prompt (quality-critical)
+      // Step 1: sizes via dedicated prompt (quality-critical — keep separate)
       const extractedSizes = await this.extractSizesWithGroq(
         productId,
         textContents
       );
 
-      // Step 3: main text analysis (description / season / multicolor / …)
+      // Step 2: text analysis includes price + gender (merged former combined-fields call)
       const groq = await this.initializeGroq();
       const response = await groqChatCompletion(
         groq,
@@ -1013,7 +918,8 @@ export class GroqSequentialProcessor {
           ],
           response_format: { type: 'json_object' },
           temperature: 0.3, // Balanced temperature for better reasoning while maintaining consistency
-          max_tokens: 800,
+          // gpt-oss spends completion tokens on reasoning; keep headroom for JSON + price/gender.
+          max_tokens: 2000,
         },
         `text-analysis-${productId}`,
         {
@@ -1042,21 +948,6 @@ export class GroqSequentialProcessor {
       const analysisResult = JSON.parse(
         response.choices[0].message.content || '{}'
       );
-
-      // Step 3: Merge combined fields (they take priority over text-analysis placeholders)
-      if (extractedPrice !== null && extractedPrice > 0) {
-        logger.debug(
-          `✅ Using extracted price: ${extractedPrice} for product ${productId}`
-        );
-        analysisResult.price = extractedPrice;
-      }
-
-      if (extractedGender !== null) {
-        logger.debug(
-          `✅ Using extracted gender: ${extractedGender} for product ${productId}`
-        );
-        analysisResult.gender = extractedGender;
-      }
 
       if (
         extractedSizes &&

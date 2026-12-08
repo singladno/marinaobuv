@@ -489,6 +489,13 @@ export async function POST(req: NextRequest) {
 
     const imageUrls = uploadedImages.map(img => img.url);
 
+    // Main vision already returns color for image 1 — reuse it and only call
+    // per-image color vision for the remaining photos (saves 1 Immers request).
+    const mainAnalysisColor = analysisResult.color || null;
+    const normalizedMainColor = mainAnalysisColor
+      ? normalizeToStandardColor(mainAnalysisColor)
+      : null;
+
     let colorResults: ImageColorResult[];
     if (isMulticolorPack) {
       const mc = normalizeToStandardColor('разноцветный') ?? 'разноцветный';
@@ -499,32 +506,35 @@ export async function POST(req: NextRequest) {
     } else {
       const colorService = new PerImageColorService();
       try {
-        colorResults = await colorService.analyzeImageColors(imageUrls);
+        if (normalizedMainColor && imageUrls.length > 0) {
+          const restUrls = imageUrls.slice(1);
+          const restColors =
+            restUrls.length > 0
+              ? await colorService.analyzeImageColors(restUrls)
+              : [];
+          colorResults = [
+            { url: imageUrls[0], color: normalizedMainColor },
+            ...restColors,
+          ];
+          logger.debug(
+            `🎨 Aggregator: reused main-vision color for image 1 (${normalizedMainColor}); color-analyzed ${restUrls.length} more`
+          );
+        } else {
+          colorResults = await colorService.analyzeImageColors(imageUrls);
+        }
       } catch (colorError) {
         colorResults = [];
       }
     }
 
-    // Map colors to uploaded images
-    // Use color from main vision analysis as fallback for first image if per-image analysis returns null
-    const mainAnalysisColor = analysisResult.color || null;
-    // Normalize main analysis color to standard color
-    const normalizedMainColor = mainAnalysisColor
-      ? normalizeToStandardColor(mainAnalysisColor)
-      : null;
-
     for (let i = 0; i < uploadedImages.length; i++) {
-      // Use per-image color if available (already normalized by PerImageColorService)
       let finalColor = null;
       if (i < colorResults.length) {
         finalColor = colorResults[i].color;
       }
-
-      // Use main analysis color as fallback for first image if per-image analysis returns null
       if (!finalColor && i === 0 && normalizedMainColor) {
         finalColor = normalizedMainColor;
       }
-
       uploadedImages[i].color = finalColor;
     }
 

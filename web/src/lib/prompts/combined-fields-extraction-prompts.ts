@@ -1,7 +1,7 @@
 /**
- * Combined price + gender extraction in one LLM call.
- * Sizes stay on the dedicated sizes-extraction prompt (quality-critical).
- * Cuts 2 text calls → 1 without touching size accuracy.
+ * Legacy price + gender extraction prompts.
+ * Production WhatsApp path now folds these rules into TEXT_ANALYSIS_SYSTEM_PROMPT
+ * (one text call). Keep this file for reference / emergency rollback.
  */
 
 export const COMBINED_FIELDS_EXTRACTION_SYSTEM_PROMPT = `Ты извлекаешь цену и пол товара из текста объявления поставщика (WhatsApp/Telegram).

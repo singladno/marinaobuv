@@ -200,9 +200,12 @@ Return STRICT JSON with this shape:
 - The first color in the array corresponds to the first image, second to second, etc.
 - Do NOT include explanations or any extra fields.`;
 
-      // Configurable batching: send images one-by-one by default
+      // Batch several images per vision call (cuts Immers RPM without dropping per-image colors).
+      // Override with MAX_COLOR_IMAGES_PER_CALL=1 to force one-by-one.
       const batchSizeEnv = process.env.MAX_COLOR_IMAGES_PER_CALL;
-      const batchSize = batchSizeEnv ? parseInt(batchSizeEnv, 10) || 1 : 1;
+      const parsed = batchSizeEnv ? parseInt(batchSizeEnv, 10) : 4;
+      const batchSize =
+        Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 8) : 4;
 
       // Prepare result array in original order
       const colorResults: ImageColorResult[] = imageUrls.map(url => ({
