@@ -4,7 +4,10 @@ import { isOldPortalXmlImportEnabled } from '@/lib/env';
 import { prisma } from '@/lib/server/db';
 import { logInfo, logServerError, logWarn } from '@/lib/server/logger';
 
-import { interpretMoAjaxResponseBody } from '@/lib/services/old-portal-mo-ajax-response';
+import {
+  interpretMoAjaxResponseBody,
+  isTransientMoAjaxError,
+} from '@/lib/services/old-portal-mo-ajax-response';
 
 const ADVISORY_LOCK_KEY = 918_273_645;
 
@@ -121,7 +124,20 @@ export async function beginOldPortalImportRun(params: {
   });
 }
 
-async function postMoAjax(s3Url: string): Promise<void> {
+function getMoAjaxRetryCount(): number {
+  const raw = process.env.OLD_PORTAL_XML_IMPORT_RETRIES?.trim();
+  if (raw) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 1 && n <= 5) return Math.floor(n);
+  }
+  return 3;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function postMoAjaxOnce(s3Url: string): Promise<void> {
   const endpoint = getMoAjaxEndpoint();
   const timeoutMs = getImportTimeoutMs();
   const controller = new AbortController();
@@ -161,6 +177,37 @@ async function postMoAjax(s3Url: string): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function postMoAjax(s3Url: string): Promise<void> {
+  const attempts = getMoAjaxRetryCount();
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await postMoAjaxOnce(s3Url);
+      return;
+    } catch (e) {
+      lastError = e;
+      const message = e instanceof Error ? e.message : String(e);
+      const retryable = isTransientMoAjaxError(message);
+      if (!retryable || attempt >= attempts) {
+        throw e;
+      }
+      const delayMs = Math.min(60_000, 5_000 * attempt);
+      logWarn('Old portal mo_ajax transient failure — retrying', {
+        attempt,
+        attempts,
+        delayMs,
+        message: truncateDetail(message, 400),
+      });
+      await sleep(delayMs);
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(truncateDetail(String(lastError)));
 }
 
 /**

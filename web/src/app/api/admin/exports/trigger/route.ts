@@ -161,7 +161,7 @@ export async function POST(request: NextRequest) {
       };
       saveExportStatus(completedStatus);
 
-      if (xmlResult.s3Url) {
+      if (xmlResult.s3Url && xmlResult.productCount > 0) {
         queueOldPortalXmlImportBackgroundSafe({
           xmlFilename: path.basename(xmlResult.filePath),
           s3Url: xmlResult.s3Url,

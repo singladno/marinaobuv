@@ -10,6 +10,21 @@ function stripHtml(html: string): string {
     .trim();
 }
 
+/** Gateway / network blips that are worth retrying against mo_ajax.php. */
+export function isTransientMoAjaxError(message: string): boolean {
+  const m = message.toLowerCase();
+  return (
+    m.includes('http 502') ||
+    m.includes('http 503') ||
+    m.includes('http 504') ||
+    m.includes('пустой ответ') ||
+    m.includes('fetch failed') ||
+    m.includes('econnreset') ||
+    m.includes('etimedout') ||
+    m.includes('socket hang up')
+  );
+}
+
 /**
  * Interpret `mo_ajax.php` body (same markup as `#result` on the legacy page).
  * Live checks: success `Записано товаров: N из M.`; error `<p style="color:red">…</p>`.

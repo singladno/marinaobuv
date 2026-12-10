@@ -174,7 +174,25 @@ async function main() {
       console.log(`☁️  File uploaded to S3: ${xmlResult.s3Url}`);
     }
 
-    if (xmlResult.s3Url) {
+    /**
+     * Only advance the incremental watermark after the old-portal step succeeds
+     * (or is intentionally skipped). Otherwise a failed mo_ajax day permanently
+     * drops those products from later incremental runs.
+     */
+    let advanceWatermark = true;
+    let portalStepFailed = false;
+
+    if (xmlResult.productCount === 0) {
+      console.log(
+        'ℹ️  No products in this incremental window — skipping old portal import'
+      );
+    } else if (!xmlResult.s3Url) {
+      advanceWatermark = false;
+      portalStepFailed = true;
+      console.warn(
+        '⚠️  XML export has no S3 URL — skipping old portal import (check S3 configuration)'
+      );
+    } else {
       const portalResult = await queueOldPortalXmlImport({
         xmlFilename: path.basename(xmlResult.filePath),
         s3Url: xmlResult.s3Url,
@@ -188,26 +206,36 @@ async function main() {
             'ℹ️  Old portal XML import skipped (set OLD_PORTAL_XML_IMPORT_ENABLED=true to enable)'
           );
         } else if (portalResult.reason === 'busy') {
+          advanceWatermark = false;
+          portalStepFailed = true;
           console.warn(
             '⚠️  Old portal XML import skipped — another import was already running'
           );
         }
       } else if (portalResult.importSucceeded === false) {
+        advanceWatermark = false;
+        portalStepFailed = true;
         console.error(
           '❌ Old portal XML import finished with an error — see logs / админка «Старый портал».'
         );
       }
-    } else {
-      console.warn(
-        '⚠️  XML export has no S3 URL — skipping old portal import (check S3 configuration)'
-      );
     }
 
-    // Save last export date
-    saveLastExportDate(new Date());
-
-    console.log('✅ Daily product export completed successfully!');
-    console.log(`📊 Total products exported: ${csvResult.productCount}`);
+    if (advanceWatermark) {
+      saveLastExportDate(new Date());
+      console.log('✅ Daily product export completed successfully!');
+      console.log(`📊 Total products exported: ${csvResult.productCount}`);
+    } else {
+      console.error(
+        '❌ Not advancing cron watermark — products will be retried on the next run'
+      );
+      console.error(
+        `📊 Products in this failed attempt: ${csvResult.productCount}`
+      );
+      if (portalStepFailed) {
+        process.exitCode = 1;
+      }
+    }
 
     // Clean up old export files (keep last 7 days)
     const exportsDir = path.join(process.cwd(), 'exports');

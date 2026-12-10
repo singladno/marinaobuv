@@ -11,6 +11,8 @@ export interface ExportOptions {
   /** If set, onlyNew / lastExportDate are ignored (calendar UTC days or rolling window from API) */
   dateFrom?: Date;
   dateTo?: Date;
+  /** If set, only products whose article is in this list (date / onlyNew filters still apply if also set). */
+  articles?: string[];
   outputPath?: string; // Optional file path to save export
   uploadToS3?: boolean; // Upload to S3 after creating file (default: true)
   sharedTimestamp?: string; // Shared timestamp for grouping CSV and XML from same export run
@@ -398,6 +400,7 @@ export async function exportProducts(
     sharedTimestamp,
     dateFrom,
     dateTo,
+    articles: articlesOption,
     limit: limitOption,
   } = options;
 
@@ -414,6 +417,13 @@ export async function exportProducts(
       },
     ],
   };
+
+  const articles = (articlesOption ?? [])
+    .map(a => String(a).trim())
+    .filter(Boolean);
+  if (articles.length > 0) {
+    where.AND.push({ article: { in: [...new Set(articles)] } });
+  }
 
   const hasRange =
     dateFrom instanceof Date &&
@@ -612,9 +622,11 @@ export const CRON_LAST_EXPORT_FILENAME = '.last-export-cron';
 
 /**
  * When incremental cron export runs, the lower bound is `max(lastCronExport, now - N days)`
- * so a missed cron does not dump weeks of backlog in one file.
+ * so a long outage does not dump unbounded backlog in one file.
+ * Kept wide enough that several failed old-portal days can still be retried
+ * after the watermark stops advancing on import failure.
  */
-export const CRON_MAX_INCREMENTAL_LOOKBACK_DAYS = 2;
+export const CRON_MAX_INCREMENTAL_LOOKBACK_DAYS = 14;
 
 const LEGACY_LAST_EXPORT_FILENAME = '.last-export';
 

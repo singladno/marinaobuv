@@ -1,6 +1,9 @@
 import assert from 'assert';
 
-import { interpretMoAjaxResponseBody } from './old-portal-mo-ajax-response';
+import {
+  interpretMoAjaxResponseBody,
+  isTransientMoAjaxError,
+} from './old-portal-mo-ajax-response';
 
 interpretMoAjaxResponseBody('Записано товаров: 1 из 1.');
 
@@ -22,3 +25,12 @@ try {
   assert.ok(e instanceof Error && e.message.includes('0 из 3'));
 }
 assert.strictEqual(threw, true);
+
+assert.strictEqual(isTransientMoAjaxError('HTTP 504: gateway timeout'), true);
+assert.strictEqual(isTransientMoAjaxError('Пустой ответ от mo_ajax.php'), true);
+assert.strictEqual(
+  isTransientMoAjaxError(
+    'Частичная загрузка на старый портал: записано 1 из 3.'
+  ),
+  false
+);
