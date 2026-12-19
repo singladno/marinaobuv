@@ -1,0 +1,14 @@
+[Unit]
+Description=Telegram SOCKS5 SSH tunnel to Dubai proxy (127.0.0.1:11080 -> 81.85.93.209:1080)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+ExecStart=/usr/bin/ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -i /home/ubuntu/.ssh/id_socks_tunnel -N -L 11080:127.0.0.1:1080 root@81.85.93.209
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

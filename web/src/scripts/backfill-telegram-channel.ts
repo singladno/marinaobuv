@@ -26,6 +26,7 @@ function parseArgs(argv: string[]) {
   let profile: TelegramParserProfile | undefined;
   let name: string | undefined;
   let months = 6;
+  let hours: number | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -44,10 +45,16 @@ function parseArgs(argv: string[]) {
       name = argv[++i];
     } else if (arg === '--months' && argv[i + 1]) {
       months = Math.max(1, parseInt(argv[++i], 10) || 6);
+    } else if (arg === '--hours' && argv[i + 1]) {
+      const h = parseInt(argv[++i], 10);
+      if (!Number.isFinite(h) || h < 1) {
+        throw new Error(`Invalid --hours ${argv[i]}. Use a positive integer`);
+      }
+      hours = h;
     }
   }
 
-  return { channel, profile, name, months };
+  return { channel, profile, name, months, hours };
 }
 
 async function main() {
@@ -56,11 +63,12 @@ async function main() {
     profile,
     name,
     months,
+    hours,
   } = parseArgs(process.argv.slice(2));
 
   if (!channelArg) {
     console.error(
-      'Usage: npx tsx src/scripts/backfill-telegram-channel.ts --channel @dilshod_cosmetica [--months 6]'
+      'Usage: npx tsx src/scripts/backfill-telegram-channel.ts --channel @dilshod_cosmetica [--months 6|--hours 168]'
     );
     process.exit(1);
   }
@@ -92,7 +100,9 @@ async function main() {
   }
 
   console.log(
-    `🚀 Backfill Telegram channel ${channel.id} (profile=${channel.profile}, last ${months} months)...`
+    `🚀 Backfill Telegram channel ${channel.id} (profile=${channel.profile}, last ${
+      hours != null ? `${hours} hours` : `${months} months`
+    })...`
   );
 
   const canProceed = await ParsingCoordinator.canStartParsing({
@@ -118,7 +128,10 @@ async function main() {
   const parser = new TelegramParser(prisma);
 
   try {
-    const result = await parser.parseChannel(channel, { monthsBack: months });
+    const result = await parser.parseChannel(channel, {
+      hoursBack: hours,
+      monthsBack: hours != null ? undefined : months,
+    });
 
     await progressService.updateProgress({
       status: 'completed',
