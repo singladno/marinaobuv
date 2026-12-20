@@ -38,11 +38,6 @@ interface TelegramMessageGroup {
 
 interface ParsedProductData {
   location: string | null;
-  price: number | null;
-  /** Explicit sell price when post has «Продажа N» (household). */
-  sellPrice: number | null;
-  boxPrice: number | null;
-  amount: number | null;
   description: string;
 }
 
@@ -106,116 +101,6 @@ export class TelegramParser {
     if (!match) return null;
     const digits = match[1].replace(/[^\d+]/g, '');
     return digits.length >= 10 ? digits : null;
-  }
-
-  /**
-   * Parse price and amount from message text (profile-aware).
-   * Flowers: "180₽×20шт＝3600Руб."
-   * Cosmetics: "цена :ряд 4 шт 360" → amount=4, boxPrice=360, unit price=90
-   * Household: "цена 50" + "30 штук", or "Закупка 60 / Продажа 85" + "24 шт"
-   */
-  private parsePriceAndAmount(
-    text: string,
-    profile: TelegramParserProfile
-  ): {
-    price: number | null;
-    sellPrice: number | null;
-    boxPrice: number | null;
-    amount: number | null;
-  } {
-    if (profile === 'cosmetics') {
-      // SABBI: "цена :ряд 4 шт 360" / "Цена:ряд 2 шт 260 рубль"
-      const rowPattern = /ряд\s*(\d+)\s*шт\s*(\d+)/i;
-      const rowMatch = text.match(rowPattern);
-      if (rowMatch) {
-        const amount = parseInt(rowMatch[1], 10);
-        const boxPrice = parseInt(rowMatch[2], 10);
-        const price = amount > 0 ? Math.round(boxPrice / amount) : boxPrice;
-        return { price, sellPrice: null, boxPrice, amount };
-      }
-      // GEGEMOON / plain: "Цена- 99₽", "Цена: 85", "цена 99"
-      const priceOnly = text.match(
-        /(?:цена|price)\s*[-–—:：]?\s*(\d+)\s*[₽руб]?/i
-      );
-      if (priceOnly) {
-        return {
-          price: parseInt(priceOnly[1], 10),
-          sellPrice: null,
-          boxPrice: null,
-          amount: 1,
-        };
-      }
-      return { price: null, sellPrice: null, boxPrice: null, amount: null };
-    }
-
-    if (profile === 'household') {
-      // Qty: "30 штук" / "24 шт" / "5 наборов"
-      const pieceMatch = text.match(/(\d+)\s*шт(?:ук[аи]?)?/i);
-      const packMatch = text.match(/(\d+)\s*набор/i);
-      const amount = pieceMatch
-        ? parseInt(pieceMatch[1], 10)
-        : packMatch
-          ? parseInt(packMatch[1], 10)
-          : null;
-
-      // Explicit buy/sell pair takes priority over plain «цена»
-      const buyMatch = text.match(/закупка\s*[:：]?\s*(\d+)/i);
-      const sellMatch = text.match(/продажа\s*[:：]?\s*(\d+)/i);
-      if (buyMatch && sellMatch) {
-        return {
-          price: parseInt(buyMatch[1], 10),
-          sellPrice: parseInt(sellMatch[1], 10),
-          boxPrice: null,
-          amount,
-        };
-      }
-
-      const priceMatch = text.match(
-        /(?:цена|price)\s*[-–—:：]?\s*(\d+)/i
-      );
-      return {
-        price: priceMatch ? parseInt(priceMatch[1], 10) : null,
-        sellPrice: null,
-        boxPrice: null,
-        amount,
-      };
-    }
-
-    let price: number | null = null;
-    let boxPrice: number | null = null;
-    let amount: number | null = null;
-
-    // Pattern: "180₽×20шт＝3600Руб" or "180₽×20шт=3600Руб"
-    const fullPattern =
-      /(\d+)\s*[₽руб]+\s*[×x]\s*(\d+)\s*шт\s*[＝=]\s*(\d+)\s*[₽рубРуб]+/i;
-    const fullMatch = text.match(fullPattern);
-    if (fullMatch) {
-      price = parseInt(fullMatch[1], 10); // Unit price: 180
-      amount = parseInt(fullMatch[2], 10); // Amount: 20
-      boxPrice = parseInt(fullMatch[3], 10); // Box price: 3600
-    } else {
-      // Pattern: "180₽×20шт" (without box price)
-      const priceAmountPattern = /(\d+)\s*[₽руб]+\s*[×x]\s*(\d+)\s*шт/i;
-      const match = text.match(priceAmountPattern);
-      if (match) {
-        price = parseInt(match[1], 10);
-        amount = parseInt(match[2], 10);
-      } else {
-        // Try separate patterns
-        const pricePattern = /(\d+)\s*[₽руб]+/i;
-        const amountPattern = /(\d+)\s*шт/i;
-        const priceMatch = text.match(pricePattern);
-        const amountMatch = text.match(amountPattern);
-        if (priceMatch) {
-          price = parseInt(priceMatch[1], 10);
-        }
-        if (amountMatch) {
-          amount = parseInt(amountMatch[1], 10);
-        }
-      }
-    }
-
-    return { price, sellPrice: null, boxPrice, amount };
   }
 
   /**
@@ -571,168 +456,143 @@ export class TelegramParser {
    * Analyze Telegram product with GROQ
    */
   private async analyzeTelegramProductWithGroq(
-    productId: string,
-    messageIds: string[],
     textContent: string,
-    imageUrls: string[],
+    imageCount: number,
     profile: TelegramParserProfile
-  ): Promise<void> {
-    if (!textContent || imageUrls.length === 0) {
-      logger.debug(
-        `⚠️ No valid content for GROQ analysis: text=${!!textContent}, images=${imageUrls.length}`
+  ): Promise<{
+    name: string;
+    description: string;
+    buyPrice: number;
+    pricePair: number;
+    sizes?: Array<{ size: string; count: number }>;
+  }> {
+    if (!textContent || imageCount === 0) {
+      throw new Error(
+        `No valid content for LLM analysis: text=${!!textContent}, images=${imageCount}`
       );
-      return;
     }
 
-    try {
-      const { Groq } = await import('groq-sdk');
-      const { getGroqConfig } = await import('../groq-proxy-config');
-      const { groqChatCompletion } = await import('./groq-api-wrapper');
+    const { Groq } = await import('groq-sdk');
+    const { getGroqConfig } = await import('../groq-proxy-config');
+    const { groqChatCompletion } = await import('./groq-api-wrapper');
 
-      let systemPrompt: string;
-      let userPrompt: string;
-      let defaultName: string;
+    let systemPrompt: string;
+    let userPrompt: string;
+    let defaultName: string;
 
-      if (profile === 'cosmetics') {
-        const {
-          TELEGRAM_COSMETICS_ANALYSIS_SYSTEM_PROMPT,
-          TELEGRAM_COSMETICS_ANALYSIS_USER_PROMPT,
-        } = await import('../prompts/telegram-cosmetics-analysis-prompts');
-        systemPrompt = TELEGRAM_COSMETICS_ANALYSIS_SYSTEM_PROMPT;
-        userPrompt = TELEGRAM_COSMETICS_ANALYSIS_USER_PROMPT(
-          textContent,
-          imageUrls.length
-        );
-        defaultName = 'Косметика';
-      } else if (profile === 'household') {
-        const {
-          TELEGRAM_HOUSEHOLD_ANALYSIS_SYSTEM_PROMPT,
-          TELEGRAM_HOUSEHOLD_ANALYSIS_USER_PROMPT,
-        } = await import('../prompts/telegram-household-analysis-prompts');
-        systemPrompt = TELEGRAM_HOUSEHOLD_ANALYSIS_SYSTEM_PROMPT;
-        userPrompt = TELEGRAM_HOUSEHOLD_ANALYSIS_USER_PROMPT(
-          textContent,
-          imageUrls.length
-        );
-        defaultName = 'Хозтовары';
-      } else {
-        const {
-          TELEGRAM_FLOWER_ANALYSIS_SYSTEM_PROMPT,
-          TELEGRAM_FLOWER_ANALYSIS_USER_PROMPT,
-        } = await import('../prompts/telegram-flower-analysis-prompts');
-        systemPrompt = TELEGRAM_FLOWER_ANALYSIS_SYSTEM_PROMPT;
-        userPrompt = TELEGRAM_FLOWER_ANALYSIS_USER_PROMPT(
-          textContent,
-          imageUrls.length
-        );
-        defaultName = 'Искусственные цветы';
-      }
-
-      const groqConfig = await getGroqConfig();
-      const groq = new Groq(groqConfig);
-
-      const response = await groqChatCompletion(
-        groq,
-        {
-          model: getTextModel(),
-          messages: [
-            {
-              role: 'system',
-              content: systemPrompt,
-            },
-            {
-              role: 'user',
-              content: userPrompt,
-            },
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.3,
-          max_tokens: 800,
-        },
-        `telegram-analysis-${productId}`,
-        {
-          maxRetries: 5,
-          baseDelayMs: 2000,
-          maxDelayMs: 60000,
-          timeoutMs: 120000,
-        }
+    if (profile === 'cosmetics') {
+      const {
+        TELEGRAM_COSMETICS_ANALYSIS_SYSTEM_PROMPT,
+        TELEGRAM_COSMETICS_ANALYSIS_USER_PROMPT,
+      } = await import('../prompts/telegram-cosmetics-analysis-prompts');
+      systemPrompt = TELEGRAM_COSMETICS_ANALYSIS_SYSTEM_PROMPT;
+      userPrompt = TELEGRAM_COSMETICS_ANALYSIS_USER_PROMPT(
+        textContent,
+        imageCount
       );
+      defaultName = 'Косметика';
+    } else if (profile === 'household') {
+      const {
+        TELEGRAM_HOUSEHOLD_ANALYSIS_SYSTEM_PROMPT,
+        TELEGRAM_HOUSEHOLD_ANALYSIS_USER_PROMPT,
+      } = await import('../prompts/telegram-household-analysis-prompts');
+      systemPrompt = TELEGRAM_HOUSEHOLD_ANALYSIS_SYSTEM_PROMPT;
+      userPrompt = TELEGRAM_HOUSEHOLD_ANALYSIS_USER_PROMPT(
+        textContent,
+        imageCount
+      );
+      defaultName = 'Хозтовары';
+    } else {
+      const {
+        TELEGRAM_FLOWER_ANALYSIS_SYSTEM_PROMPT,
+        TELEGRAM_FLOWER_ANALYSIS_USER_PROMPT,
+      } = await import('../prompts/telegram-flower-analysis-prompts');
+      systemPrompt = TELEGRAM_FLOWER_ANALYSIS_SYSTEM_PROMPT;
+      userPrompt = TELEGRAM_FLOWER_ANALYSIS_USER_PROMPT(
+        textContent,
+        imageCount
+      );
+      defaultName = 'Искусственные цветы';
+    }
 
-      if (!('choices' in response)) {
-        throw new Error('Unexpected response type from Groq API');
+    const groqConfig = await getGroqConfig();
+    const groq = new Groq(groqConfig);
+
+    const response = await groqChatCompletion(
+      groq,
+      {
+        model: getTextModel(),
+        messages: [
+          {
+            role: 'system',
+            content: systemPrompt,
+          },
+          {
+            role: 'user',
+            content: userPrompt,
+          },
+        ],
+        response_format: { type: 'json_object' },
+        temperature: 0.3,
+        max_tokens: 800,
+      },
+      `telegram-analysis-${Date.now()}`,
+      {
+        maxRetries: 5,
+        baseDelayMs: 2000,
+        maxDelayMs: 60000,
+        timeoutMs: 120000,
       }
+    );
 
-      const rawContent = response.choices[0].message.content || '{}';
-      const analysisResult = JSON.parse(rawContent);
+    if (!('choices' in response)) {
+      throw new Error('Unexpected response type from LLM API');
+    }
 
-      // Update product with GROQ analysis results
-      const updateData: any = {
-        name: analysisResult.name || defaultName,
-        description: analysisResult.description || '',
-        batchProcessingStatus: 'completed',
-        isActive: true, // Activate product after successful GROQ analysis
-      };
+    const rawContent = response.choices[0].message.content || '{}';
+    const analysisResult = JSON.parse(rawContent);
 
-      // Prefer regex parse for household qty/prices; Groq fills the rest
-      const parsedFromText =
-        profile === 'household'
-          ? this.parsePriceAndAmount(textContent, 'household')
+    const buyPrice =
+      typeof analysisResult.unitPrice === 'number'
+        ? analysisResult.unitPrice
+        : 0;
+    const pricePair =
+      typeof analysisResult.sellPrice === 'number'
+        ? analysisResult.sellPrice
+        : buyPrice * 1.3;
+
+    let sizes: Array<{ size: string; count: number }> | undefined;
+    // Cosmetics: always 24 pcs per position (channel "ряд N шт" is only for unitPrice)
+    if (profile === 'cosmetics') {
+      sizes = [{ size: 'шт', count: 24 }];
+    } else if (profile === 'household') {
+      const qty =
+        typeof analysisResult.amount === 'number'
+          ? analysisResult.amount
           : null;
-
-      if (parsedFromText?.price != null) {
-        updateData.buyPrice = parsedFromText.price;
-        updateData.pricePair =
-          parsedFromText.sellPrice != null
-            ? parsedFromText.sellPrice
-            : parsedFromText.price * 1.3;
-      } else if (analysisResult.unitPrice) {
-        // Default: sell = buy × 1.3 (flowers / cosmetics / household without Закупка/Продажа)
-        const originalPrice = analysisResult.unitPrice;
-        const sellFromGroq =
-          typeof analysisResult.sellPrice === 'number'
-            ? analysisResult.sellPrice
-            : originalPrice * 1.3;
-        updateData.buyPrice = originalPrice;
-        updateData.pricePair = sellFromGroq;
-      }
-      // Note: boxPrice is not used for Telegram products, we only use unitPrice
-
-      // Cosmetics: always 24 pcs per position (channel "ряд N шт" is only for unitPrice)
-      if (profile === 'cosmetics') {
-        updateData.sizes = [{ size: 'шт', count: 24 }];
-      } else if (profile === 'household') {
-        const qty =
-          parsedFromText?.amount ??
-          (typeof analysisResult.amount === 'number'
-            ? analysisResult.amount
-            : null);
-        if (qty != null && qty > 0) {
-          updateData.sizes = [{ size: 'шт', count: qty }];
-        } else if (analysisResult.sizes && Array.isArray(analysisResult.sizes)) {
-          updateData.sizes = analysisResult.sizes.map((s: any) => ({
-            size: s.size,
-            count: s.count || 1,
-          }));
-        }
+      if (qty != null && qty > 0) {
+        sizes = [{ size: 'шт', count: qty }];
       } else if (analysisResult.sizes && Array.isArray(analysisResult.sizes)) {
-        updateData.sizes = analysisResult.sizes.map((s: any) => ({
+        sizes = analysisResult.sizes.map((s: any) => ({
           size: s.size,
           count: s.count || 1,
         }));
       }
-
-      await this.prisma.product.update({
-        where: { id: productId },
-        data: updateData,
-      });
-
-      logger.debug(
-        `✅ GROQ analysis completed for product ${productId}: name="${updateData.name}", sizes=${updateData.sizes?.length || 0}`
-      );
-    } catch (error) {
-      logServerError(`❌ GROQ analysis error for product ${productId}:`, error);
-      // Don't throw - continue with basic product info
+    } else if (analysisResult.sizes && Array.isArray(analysisResult.sizes)) {
+      sizes = analysisResult.sizes.map((s: any) => ({
+        size: s.size,
+        count: s.count || 1,
+      }));
     }
+
+    const name = analysisResult.name || defaultName;
+    const description = analysisResult.description || '';
+
+    logger.debug(
+      `✅ LLM analysis completed: name="${name}", buy=${buyPrice}, sell=${pricePair}, sizes=${sizes?.length || 0}`
+    );
+
+    return { name, description, buyPrice, pricePair, sizes };
   }
 
   /**
@@ -858,43 +718,37 @@ export class TelegramParser {
 
   private async createProductFromGroup(
     group: TelegramMessageGroup,
-    parsedData: ParsedProductData,
+    _parsedData: ParsedProductData,
     providerId: string,
     channel: TelegramChannelConfig
   ): Promise<string> {
-    const { price, sellPrice: explicitSell, amount, description } = parsedData;
     const defaultCategory = await this.resolveCategory(channel.profile);
 
-    // Sell = explicit «Продажа» when present, else buy × 1.3
-    const originalPrice = price || 0;
-    const sellPrice =
-      explicitSell != null ? explicitSell : originalPrice * 1.3;
+    // Run LLM analysis FIRST — never create a product or mark messages processed if LLM fails
+    logger.debug(`🤖 Analyzing Telegram group with LLM...`);
+    const analysis = await this.analyzeTelegramProductWithGroq(
+      group.text,
+      group.images.length,
+      channel.profile
+    );
 
-    const sizesForCreate =
-      channel.profile === 'cosmetics'
-        ? [{ size: 'шт', count: 24 }]
-        : channel.profile === 'household' && amount != null && amount > 0
-          ? [{ size: 'шт', count: amount }]
-          : undefined;
-
-    // Create product with temporary name (will be updated by GROQ)
     const product = await this.prisma.product.create({
       data: {
-        name: 'Загрузка...', // Temporary name, will be updated by GROQ
+        name: analysis.name,
         slug: createSlug(`telegram-product-${Date.now()}`),
         article: generateArticleNumber(),
         categoryId: defaultCategory.id,
         providerId,
-        pricePair: sellPrice,
-        buyPrice: originalPrice,
+        pricePair: analysis.pricePair,
+        buyPrice: analysis.buyPrice,
         currency: 'RUB',
-        description: description.substring(0, 2000),
+        description: analysis.description.substring(0, 2000),
         source: 'TG' as ProductSource,
         measurementUnit: 'PIECES',
-        ...(sizesForCreate ? { sizes: sizesForCreate } : {}),
+        ...(analysis.sizes ? { sizes: analysis.sizes } : {}),
         sourceMessageIds: group.messageIds,
-        isActive: false,
-        batchProcessingStatus: 'pending', // Will be updated after GROQ analysis
+        isActive: true,
+        batchProcessingStatus: 'completed',
       },
     });
 
@@ -931,32 +785,6 @@ export class TelegramParser {
           isActive: true,
         },
       });
-    }
-
-    // Use GROQ to analyze product
-    try {
-      logger.debug(`🤖 Analyzing product ${product.id} with GROQ...`);
-      await this.analyzeTelegramProductWithGroq(
-        product.id,
-        group.messageIds,
-        group.text,
-        uploadedImages.map(img => img.url),
-        channel.profile
-      );
-    } catch (error) {
-      logServerError(
-        `❌ GROQ analysis failed for product ${product.id}:`,
-        error
-      );
-      // Activate product even if GROQ fails (it has images and basic info)
-      await this.prisma.product.update({
-        where: { id: product.id },
-        data: {
-          isActive: true,
-          batchProcessingStatus: 'completed',
-        },
-      });
-      logger.debug(`✅ Product ${product.id} activated despite GROQ failure`);
     }
 
     // Mark messages as processed
@@ -1309,8 +1137,6 @@ export class TelegramParser {
 
           const location = this.extractLocation(group.text, channel.profile);
           const phone = this.extractPhone(group.text);
-          const { price, sellPrice, boxPrice, amount } =
-            this.parsePriceAndAmount(group.text, channel.profile);
 
           const providerUsername =
             group.authorUsername || chatId.replace(/^@/, '');
@@ -1321,17 +1147,11 @@ export class TelegramParser {
             phone
           );
 
-          console.log(
-            `  → creating product (price=${price ?? 'n/a'}, qty=${amount ?? 'n/a'})...`
-          );
+          console.log(`  → analyzing & creating product via LLM...`);
           const productId = await this.createProductFromGroup(
             group,
             {
               location,
-              price,
-              sellPrice,
-              boxPrice,
-              amount,
               description: group.text,
             },
             providerId,
