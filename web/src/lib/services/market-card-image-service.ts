@@ -53,8 +53,7 @@ function getImageGenConfig(): {
     ? baseUrl
     : `${baseUrl}/images/edits`;
 
-  const model =
-    process.env.IMAGE_GEN_MODEL?.trim() || DEFAULT_IMAGE_GEN_MODEL;
+  const model = process.env.IMAGE_GEN_MODEL?.trim() || DEFAULT_IMAGE_GEN_MODEL;
   const quality =
     process.env.IMAGE_GEN_QUALITY?.trim() || DEFAULT_IMAGE_GEN_QUALITY;
 

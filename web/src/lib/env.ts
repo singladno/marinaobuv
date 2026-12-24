@@ -201,6 +201,8 @@ const schema = z
     TELEGRAM_NOTIFICATIONS_ENABLED: z.string().optional(),
     // Telegram Parser (legacy single channel; used if TELEGRAM_CHANNELS unset)
     TELEGRAM_CHANNEL_ID: z.string().optional(), // Channel username (e.g., @channelname) or ID
+    // Market (AI product cards) channel id, appended to TELEGRAM_CHANNELS with profile "market"
+    TELEGRAM_MARKET_CHANNEL_ID: z.string().optional(),
     // Multi-channel: @ch1:flowers,@dilshod_cosmetica:cosmetics or @ch:cosmetics:Label
     TELEGRAM_CHANNELS: z
       .string()
@@ -338,6 +340,7 @@ const raw = {
   // Telegram Parser
   TELEGRAM_CHANNEL_ID: process.env.TELEGRAM_CHANNEL_ID,
   TELEGRAM_CHANNELS: process.env.TELEGRAM_CHANNELS,
+  TELEGRAM_MARKET_CHANNEL_ID: process.env.TELEGRAM_MARKET_CHANNEL_ID,
   // Telegram User Account (for MTProto)
   TELEGRAM_API_ID: process.env.TELEGRAM_API_ID,
   TELEGRAM_API_HASH: process.env.TELEGRAM_API_HASH,

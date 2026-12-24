@@ -54,6 +54,22 @@ function isProfile(value: string): value is TelegramParserProfile {
  * Falls back to TELEGRAM_CHANNEL_ID with profile "flowers".
  */
 export function getTelegramChannels(): TelegramChannelConfig[] {
+  const channels = getConfiguredChannels();
+  const marketId = env.TELEGRAM_MARKET_CHANNEL_ID?.trim();
+  if (marketId) {
+    const id = normalizeChannelId(marketId);
+    if (!channels.some(c => normalizeChannelId(c.id) === id)) {
+      channels.push({
+        id,
+        profile: 'market',
+        name: PROFILE_DEFAULT_NAMES.market,
+      });
+    }
+  }
+  return channels;
+}
+
+function getConfiguredChannels(): TelegramChannelConfig[] {
   const raw = env.TELEGRAM_CHANNELS;
   if (raw && raw.length > 0) {
     return raw.map(entry => {
@@ -70,7 +86,7 @@ export function getTelegramChannels(): TelegramChannelConfig[] {
       const profileRaw = parts[1].toLowerCase();
       if (!isProfile(profileRaw)) {
         throw new Error(
-          `Invalid Telegram parser profile "${parts[1]}" for ${id}. Use flowers, cosmetics, or household`
+          `Invalid Telegram parser profile "${parts[1]}" for ${id}. Use flowers, cosmetics, household, or market`
         );
       }
       const name =

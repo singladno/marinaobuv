@@ -103,6 +103,12 @@ jobs:
 
       - name: Deploy to server
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          IMAGE_GEN_API_KEY: ${{ secrets.IMAGE_GEN_API_KEY }}
+          IMAGE_GEN_BASE_URL: ${{ secrets.IMAGE_GEN_BASE_URL }}
+          IMAGE_GEN_MODEL: ${{ secrets.IMAGE_GEN_MODEL }}
+          IMAGE_GEN_QUALITY: ${{ secrets.IMAGE_GEN_QUALITY }}
+          TELEGRAM_MARKET_CHANNEL_ID: ${{ secrets.TELEGRAM_MARKET_CHANNEL_ID }}
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
@@ -115,6 +121,7 @@ jobs:
           cipher: aes128-ctr,aes192-ctr,aes256-ctr
           script_stop: true
           request_pty: false
+          envs: IMAGE_GEN_API_KEY,IMAGE_GEN_BASE_URL,IMAGE_GEN_MODEL,IMAGE_GEN_QUALITY,TELEGRAM_MARKET_CHANNEL_ID
           script: |
             set -e
 
@@ -133,6 +140,8 @@ jobs:
             git reset --hard origin/main
             git clean -fd
             echo "✅ Repository reset to origin/main"
+
+            bash scripts/sync-env-from-secrets.sh web/.env
 
             # Make sure the deploy script is executable
             chmod +x scripts/remote-deploy.sh
