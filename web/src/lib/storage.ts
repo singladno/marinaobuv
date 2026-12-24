@@ -1,4 +1,8 @@
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  DeleteObjectsCommand,
+} from '@aws-sdk/client-s3';
 import { config } from 'dotenv';
 import { logger, logServerError } from '@/lib/server/logger';
 
@@ -91,4 +95,55 @@ export async function uploadImage(
   contentType: string
 ): Promise<boolean> {
   return await uploadToYandex(key, imageBuffer, contentType);
+}
+
+/**
+ * Batch-delete objects from Yandex Cloud Object Storage (up to 1000 keys per request).
+ */
+export async function deleteObjects(
+  keys: string[]
+): Promise<{ deleted: number; errors: number; failedKeys: string[] }> {
+  const uniqueKeys = Array.from(
+    new Set(keys.map(k => k.trim()).filter(Boolean))
+  );
+  if (uniqueKeys.length === 0) {
+    return { deleted: 0, errors: 0, failedKeys: [] };
+  }
+
+  const bucket = requiredEnv('S3_BUCKET');
+  let deleted = 0;
+  let errors = 0;
+  const failedKeys: string[] = [];
+
+  for (let i = 0; i < uniqueKeys.length; i += 1000) {
+    const chunk = uniqueKeys.slice(i, i + 1000);
+    try {
+      const res = await s3Client.send(
+        new DeleteObjectsCommand({
+          Bucket: bucket,
+          Delete: {
+            Objects: chunk.map(Key => ({ Key })),
+            Quiet: false,
+          },
+        })
+      );
+      deleted += res.Deleted?.length ?? 0;
+      if (res.Errors && res.Errors.length > 0) {
+        errors += res.Errors.length;
+        for (const e of res.Errors) {
+          if (e.Key) failedKeys.push(e.Key);
+        }
+        logServerError(
+          `❌ S3 DeleteObjects partial errors (${res.Errors.length}):`,
+          res.Errors.slice(0, 5)
+        );
+      }
+    } catch (error) {
+      errors += chunk.length;
+      failedKeys.push(...chunk);
+      logServerError('❌ S3 DeleteObjects batch failed:', error);
+    }
+  }
+
+  return { deleted, errors, failedKeys };
 }

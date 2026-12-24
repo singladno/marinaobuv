@@ -2,11 +2,14 @@ import path from 'node:path';
 
 import {
   CRON_MAX_INCREMENTAL_LOOKBACK_DAYS,
+  DEFAULT_OLD_PORTAL_XML_BATCH_SIZE,
   exportProducts,
+  exportProductsXmlBatches,
   getLastExportDate,
   saveLastExportDate,
 } from '../lib/services/product-export-service';
 import { queueOldPortalXmlImport } from '../lib/services/old-portal-xml-import-service';
+import { isAmbiguousMoAjaxError } from '../lib/services/old-portal-mo-ajax-response';
 import fs from 'node:fs';
 
 import { prisma } from '../lib/server/db';
@@ -145,6 +148,7 @@ async function main() {
     const csvResult = await exportProducts({
       format: 'csv',
       onlyNew,
+      createdOnly: true,
       lastExportDate: incrementalSince,
       sharedTimestamp,
     });
@@ -157,80 +161,113 @@ async function main() {
       console.log(`☁️  File uploaded to S3: ${csvResult.s3Url}`);
     }
 
-    // Export to XML (alternative format)
-    console.log('📄 Exporting to XML format...');
-    const xmlResult = await exportProducts({
-      format: 'xml',
+    // Export to XML in small batches so each mo_ajax.php request stays well under
+    // the legacy portal's 5-minute gateway timeout and watermark advances per batch.
+    const envBatchSize = Number(process.env.OLD_PORTAL_XML_BATCH_SIZE);
+    const batchSize =
+      Number.isFinite(envBatchSize) && envBatchSize >= 1
+        ? Math.floor(envBatchSize)
+        : DEFAULT_OLD_PORTAL_XML_BATCH_SIZE;
+
+    console.log(`📄 Exporting to XML format in batches of ${batchSize}...`);
+    const xmlBatches = await exportProductsXmlBatches({
       onlyNew,
+      createdOnly: true,
       lastExportDate: incrementalSince,
+      batchSize,
       sharedTimestamp,
     });
 
     console.log(
-      `✅ XML export completed: ${xmlResult.productCount} products exported`
+      `✅ XML export completed: ${xmlBatches.totalProducts} products in ${xmlBatches.batches.length} batch(es)`
     );
-    console.log(`📁 File saved to: ${xmlResult.filePath}`);
-    if (xmlResult.s3Url) {
-      console.log(`☁️  File uploaded to S3: ${xmlResult.s3Url}`);
-    }
 
-    /**
-     * Only advance the incremental watermark after the old-portal step succeeds
-     * (or is intentionally skipped). Otherwise a failed mo_ajax day permanently
-     * drops those products from later incremental runs.
-     */
-    let advanceWatermark = true;
+    let allBatchesFinished = true;
     let portalStepFailed = false;
+    let batchesSucceeded = 0;
 
-    if (xmlResult.productCount === 0) {
+    if (xmlBatches.totalProducts === 0) {
       console.log(
-        'ℹ️  No products in this incremental window — skipping old portal import'
-      );
-    } else if (!xmlResult.s3Url) {
-      advanceWatermark = false;
-      portalStepFailed = true;
-      console.warn(
-        '⚠️  XML export has no S3 URL — skipping old portal import (check S3 configuration)'
+        'ℹ️  No new products in this incremental window — skipping old portal import'
       );
     } else {
-      const portalResult = await queueOldPortalXmlImport({
-        xmlFilename: path.basename(xmlResult.filePath),
-        s3Url: xmlResult.s3Url,
-        triggeredBy: 'cron:product-export-daily',
-        mode: 'await',
-      });
-
-      if (!portalResult.ok) {
-        if (portalResult.reason === 'disabled') {
-          console.log(
-            'ℹ️  Old portal XML import skipped (set OLD_PORTAL_XML_IMPORT_ENABLED=true to enable)'
-          );
-        } else if (portalResult.reason === 'busy') {
-          advanceWatermark = false;
+      for (const batch of xmlBatches.batches) {
+        const label = `[${batch.batchIndex}/${batch.totalBatches}] (${batch.productCount} products)`;
+        if (!batch.s3Url) {
+          allBatchesFinished = false;
           portalStepFailed = true;
           console.warn(
-            '⚠️  Old portal XML import skipped — another import was already running'
+            `⚠️  XML batch ${label} has no S3 URL — stopping so remaining batches retry tomorrow`
+          );
+          break;
+        }
+
+        console.log(`📤 Importing XML batch ${label} to old portal...`);
+        const portalResult = await queueOldPortalXmlImport({
+          xmlFilename: path.basename(batch.filePath),
+          s3Url: batch.s3Url,
+          triggeredBy: 'cron:product-export-daily',
+          mode: 'await',
+        });
+
+        if (!portalResult.ok) {
+          if (portalResult.reason === 'disabled') {
+            console.log(
+              'ℹ️  Old portal XML import skipped (set OLD_PORTAL_XML_IMPORT_ENABLED=true to enable)'
+            );
+            break;
+          }
+          if (portalResult.reason === 'busy') {
+            allBatchesFinished = false;
+            portalStepFailed = true;
+            console.warn(
+              `⚠️  Old portal XML import skipped on batch ${label} — another import was already running`
+            );
+            break;
+          }
+        } else if (portalResult.importSucceeded === false) {
+          const errMsg = portalResult.errorMessage || '';
+          if (isAmbiguousMoAjaxError(errMsg)) {
+            // Gateway 504 / timeout / empty body: PHP on the legacy portal may
+            // have already created these products. Advance watermark past this
+            // batch so tomorrow's cron does NOT duplicate it.
+            console.warn(
+              `⚠️  Batch ${label} ended with ambiguous error (${errMsg.slice(0, 120)}). Advancing watermark past batch to avoid duplicates.`
+            );
+            saveLastExportDate(new Date(batch.maxCreatedAt.getTime() + 1));
+            portalStepFailed = true;
+          } else {
+            // Unambiguous pre-execution error (502/503, 0 of N, XML error):
+            // stop here so only this and later batches retry tomorrow.
+            allBatchesFinished = false;
+            portalStepFailed = true;
+            console.error(
+              `❌ Batch ${label} failed before write (${errMsg.slice(0, 160)}) — stopping without advancing past this batch.`
+            );
+            break;
+          }
+        } else {
+          batchesSucceeded++;
+          saveLastExportDate(new Date(batch.maxCreatedAt.getTime() + 1));
+          console.log(
+            `✅ Batch ${label} imported; watermark advanced to ${new Date(batch.maxCreatedAt.getTime() + 1).toISOString()}`
           );
         }
-      } else if (portalResult.importSucceeded === false) {
-        advanceWatermark = false;
-        portalStepFailed = true;
-        console.error(
-          '❌ Old portal XML import finished with an error — see logs / админка «Старый портал».'
-        );
       }
     }
 
-    if (advanceWatermark) {
-      saveLastExportDate(new Date());
+    if (allBatchesFinished) {
+      saveLastExportDate(now);
       console.log('✅ Daily product export completed successfully!');
-      console.log(`📊 Total products exported: ${csvResult.productCount}`);
+      console.log(
+        `📊 Total products exported: ${xmlBatches.totalProducts} (${batchesSucceeded}/${xmlBatches.batches.length} batches ok)`
+      );
+      if (portalStepFailed) {
+        process.exitCode = 1;
+      }
     } else {
       console.error(
-        '❌ Not advancing cron watermark — products will be retried on the next run'
-      );
-      console.error(
-        `📊 Products in this failed attempt: ${csvResult.productCount}`
+        '❌ Stopped early — remaining batches will be retried on the next run without duplicating completed batches'
       );
       if (portalStepFailed) {
         process.exitCode = 1;

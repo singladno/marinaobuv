@@ -7,6 +7,8 @@ import { logger, logServerError } from '@/lib/server/logger';
 export interface ExportOptions {
   format: 'csv' | 'xml';
   onlyNew?: boolean; // Only export products created/updated since last export
+  /** When true with onlyNew+lastExportDate, filter by createdAt only (do not re-export edited products). */
+  createdOnly?: boolean;
   lastExportDate?: Date;
   /** If set, onlyNew / lastExportDate are ignored (calendar UTC days or rolling window from API) */
   dateFrom?: Date;
@@ -443,12 +445,16 @@ export async function exportProducts(
       ],
     });
   } else if (onlyNew && lastExportDate) {
-    where.AND.push({
-      OR: [
-        { createdAt: { gte: lastExportDate } },
-        { updatedAt: { gte: lastExportDate } },
-      ],
-    });
+    if (options.createdOnly) {
+      where.AND.push({ createdAt: { gte: lastExportDate } });
+    } else {
+      where.AND.push({
+        OR: [
+          { createdAt: { gte: lastExportDate } },
+          { updatedAt: { gte: lastExportDate } },
+        ],
+      });
+    }
   }
 
   let take: number | undefined;
@@ -615,6 +621,174 @@ export async function exportProducts(
   }
 
   return result;
+}
+
+export interface XmlBatchResult {
+  batchIndex: number;
+  totalBatches: number;
+  filePath: string;
+  s3Key?: string;
+  s3Url?: string;
+  productCount: number;
+  maxCreatedAt: Date;
+}
+
+export interface BatchedXmlExportResult {
+  totalProducts: number;
+  batches: XmlBatchResult[];
+}
+
+export const DEFAULT_OLD_PORTAL_XML_BATCH_SIZE = 80;
+
+/**
+ * Exports active eligible products as multiple small XML files ordered by
+ * `createdAt ASC`, so each batch finishes well within the legacy portal's
+ * 5-minute HTTP gateway timeout and the cron watermark can advance per batch.
+ */
+export async function exportProductsXmlBatches(options: {
+  onlyNew?: boolean;
+  createdOnly?: boolean;
+  lastExportDate?: Date;
+  batchSize?: number;
+  sharedTimestamp?: string;
+}): Promise<BatchedXmlExportResult> {
+  const { onlyNew, createdOnly, lastExportDate, sharedTimestamp } = options;
+  const rawBatch = options.batchSize ?? DEFAULT_OLD_PORTAL_XML_BATCH_SIZE;
+  const batchSize = Math.max(1, Math.min(500, Math.floor(rawBatch)));
+
+  const where: any = {
+    isActive: true,
+    AND: [
+      {
+        OR: [
+          { batchProcessingStatus: 'completed' },
+          { source: 'MANUAL' },
+          { source: 'AG' },
+        ],
+      },
+    ],
+  };
+
+  if (onlyNew && lastExportDate) {
+    if (createdOnly) {
+      where.AND.push({ createdAt: { gte: lastExportDate } });
+    } else {
+      where.AND.push({
+        OR: [
+          { createdAt: { gte: lastExportDate } },
+          { updatedAt: { gte: lastExportDate } },
+        ],
+      });
+    }
+  }
+
+  const products = await prisma.product.findMany({
+    where,
+    select: {
+      id: true,
+      slug: true,
+      name: true,
+      article: true,
+      pricePair: true,
+      currency: true,
+      material: true,
+      gender: true,
+      season: true,
+      description: true,
+      sizes: true,
+      measurementUnit: true,
+      isActive: true,
+      createdAt: true,
+      updatedAt: true,
+      category: {
+        select: {
+          id: true,
+          name: true,
+          path: true,
+          legacySectionId: true,
+        },
+      },
+      images: {
+        where: { isActive: true },
+        orderBy: [{ isPrimary: 'desc' }, { sort: 'asc' }],
+        select: { id: true, url: true },
+      },
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+
+  if (products.length === 0) {
+    return { totalProducts: 0, batches: [] };
+  }
+
+  let dateStr: string;
+  let timeStr: string;
+  if (sharedTimestamp) {
+    const parts = sharedTimestamp.split('-');
+    dateStr = parts.slice(0, 3).join('-');
+    timeStr = parts.slice(3).join('-');
+  } else {
+    const now = new Date();
+    dateStr = now.toISOString().split('T')[0];
+    timeStr = now.toISOString().split('T')[1].split('.')[0].replace(/:/g, '-');
+  }
+
+  const exportsDir = path.join(process.cwd(), 'exports');
+  if (!fs.existsSync(exportsDir)) {
+    fs.mkdirSync(exportsDir, { recursive: true });
+  }
+
+  const totalBatches = Math.ceil(products.length / batchSize);
+  const padWidth = Math.max(2, String(totalBatches).length);
+  const batches: XmlBatchResult[] = [];
+
+  for (let i = 0; i < totalBatches; i++) {
+    const chunk = products.slice(i * batchSize, (i + 1) * batchSize);
+    const batchNum = String(i + 1).padStart(padWidth, '0');
+    const totalNum = String(totalBatches).padStart(padWidth, '0');
+    const filename =
+      totalBatches === 1
+        ? `products-export-${dateStr}-${timeStr}.xml`
+        : `products-export-${dateStr}-${timeStr}-batch-${batchNum}-of-${totalNum}.xml`;
+    const filePath = path.join(exportsDir, filename);
+
+    await exportToXml(chunk, filePath);
+
+    let s3Key: string | undefined;
+    let s3Url: string | undefined;
+    try {
+      const fileContent = fs.readFileSync(filePath);
+      const key = `exports/${filename}`;
+      const uploadResult = await putBuffer(
+        key,
+        fileContent,
+        'application/xml; charset=utf-8'
+      );
+      if (uploadResult.success && uploadResult.url) {
+        s3Key = key;
+        s3Url = uploadResult.url;
+      } else {
+        logger.warn(
+          `⚠️ Failed to upload XML batch to S3: ${uploadResult.error}`
+        );
+      }
+    } catch (error) {
+      logServerError('Error uploading XML batch to S3:', error);
+    }
+
+    const maxCreatedAt = chunk[chunk.length - 1]!.createdAt;
+    batches.push({
+      batchIndex: i + 1,
+      totalBatches,
+      filePath,
+      s3Key,
+      s3Url,
+      productCount: chunk.length,
+      maxCreatedAt,
+    });
+  }
+
+  return { totalProducts: products.length, batches };
 }
 
 /** Written only by the daily product-export cron — manual exports must not advance this. */

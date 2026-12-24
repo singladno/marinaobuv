@@ -165,8 +165,21 @@ async function postMoAjaxOnce(s3Url: string): Promise<void> {
       );
     }
 
-    interpretMoAjaxResponseBody(text);
-    logInfo('Old portal mo_ajax: success');
+    const result = interpretMoAjaxResponseBody(text);
+    if (result.partial) {
+      logWarn(
+        'Old portal mo_ajax: partial success (not retrying to avoid duplicates)',
+        {
+          recorded: result.recorded,
+          total: result.total,
+        }
+      );
+    } else {
+      logInfo('Old portal mo_ajax: success', {
+        recorded: result.recorded,
+        total: result.total,
+      });
+    }
   } catch (e) {
     if (e instanceof Error && e.name === 'AbortError') {
       throw new Error(
@@ -254,6 +267,8 @@ export type QueueOldPortalXmlImportResult =
       runId: string;
       /** Set when `mode` is `await` — whether HTTP run succeeded. */
       importSucceeded?: boolean;
+      /** Error message when `importSucceeded === false`. */
+      errorMessage?: string;
     }
   | { ok: false; reason: 'disabled' }
   | {
@@ -295,7 +310,15 @@ export async function queueOldPortalXmlImport(params: {
       runId,
       params.s3Url
     );
-    return { ok: true, runId, importSucceeded };
+    let errorMessage: string | undefined;
+    if (!importSucceeded) {
+      const row = await prisma.oldPortalXmlImport.findUnique({
+        where: { id: runId },
+        select: { errorMessage: true },
+      });
+      errorMessage = row?.errorMessage ?? undefined;
+    }
+    return { ok: true, runId, importSucceeded, errorMessage };
   }
 
   void runOldPortalImportHttpAndComplete(runId, params.s3Url);

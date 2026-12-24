@@ -10,26 +10,54 @@ function stripHtml(html: string): string {
     .trim();
 }
 
-/** Gateway / network blips that are worth retrying against mo_ajax.php. */
+/**
+ * Errors where the request clearly failed BEFORE mo_ajax.php could write
+ * products, so retrying the same XML is safe and will not create duplicates.
+ *
+ * NOTE: HTTP 504, timeouts, empty responses, and socket drops are deliberately
+ * excluded because mo_ajax.php is NOT idempotent and often keeps writing
+ * products in PHP after the gateway times out.
+ */
 export function isTransientMoAjaxError(message: string): boolean {
   const m = message.toLowerCase();
   return (
     m.includes('http 502') ||
     m.includes('http 503') ||
-    m.includes('http 504') ||
-    m.includes('пустой ответ') ||
-    m.includes('fetch failed') ||
-    m.includes('econnreset') ||
-    m.includes('etimedout') ||
-    m.includes('socket hang up')
+    m.includes('econnrefused')
   );
+}
+
+/**
+ * Ambiguous failures where mo_ajax.php may already have created some or all
+ * products in the batch. Callers must NOT retry or re-send the same batch
+ * on the next cron run, or duplicates will accumulate on the legacy portal.
+ */
+export function isAmbiguousMoAjaxError(message: string): boolean {
+  const m = message.toLowerCase();
+  return (
+    m.includes('http 504') ||
+    m.includes('таймаут') ||
+    m.includes('etimedout') ||
+    m.includes('пустой ответ') ||
+    m.includes('socket hang up') ||
+    m.includes('econnreset')
+  );
+}
+
+export interface MoAjaxImportResult {
+  recorded: number;
+  total: number;
+  partial: boolean;
 }
 
 /**
  * Interpret `mo_ajax.php` body (same markup as `#result` on the legacy page).
  * Live checks: success `Записано товаров: N из M.`; error `<p style="color:red">…</p>`.
+ *
+ * Partial success (`0 < N < M`) returns `{ partial: true }` instead of throwing
+ * so the caller advances the watermark and does not duplicate the N already-created products.
  */
-export function interpretMoAjaxResponseBody(body: string): void {
+export function interpretMoAjaxResponseBody(body: string): MoAjaxImportResult {
   const raw = body.trim();
   if (!raw) {
     throw new Error('Пустой ответ от mo_ajax.php');
@@ -55,12 +83,12 @@ export function interpretMoAjaxResponseBody(body: string): void {
         `Некорректные числа в ответе: ${truncateDetail(plain.slice(0, 400))}`
       );
     }
-    if (n !== total) {
+    if (total > 0 && n === 0) {
       throw new Error(
-        `Частичная загрузка на старый портал: записано ${n} из ${total}.`
+        `Ни один товар не записан на старый портал: записано 0 из ${total}.`
       );
     }
-    return;
+    return { recorded: n, total, partial: n !== total };
   }
 
   throw new Error(
