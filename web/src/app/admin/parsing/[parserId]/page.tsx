@@ -180,6 +180,36 @@ export default function ParserDetailPage() {
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [pagination, setPagination] = useState<any>(null);
   const [waChatName, setWaChatName] = useState<string | null>(null);
+  const [runState, setRunState] = useState<
+    'idle' | 'starting' | 'started' | 'error'
+  >('idle');
+  const [runError, setRunError] = useState<string | null>(null);
+
+  const isTelegramChannel = parserId === 'tg' && !!sourceId;
+  const isRunning = (parsingStatus?.runningParsers ?? 0) > 0;
+
+  const handleRunParsing = async () => {
+    if (!sourceId) return;
+    setRunState('starting');
+    setRunError(null);
+    try {
+      const res = await fetch('/api/admin/parsing-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceId: decodeURIComponent(sourceId) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Не удалось запустить парсинг');
+      }
+      setRunState('started');
+      fetchParsingStatus();
+      fetchParsingHistory(1, statusFilter);
+    } catch (err) {
+      setRunState('error');
+      setRunError(err instanceof Error ? err.message : 'Ошибка запуска');
+    }
+  };
 
   const parserName =
     parserId === 'wa' && sourceId
@@ -332,7 +362,28 @@ export default function ParserDetailPage() {
           >
             Обновить статус
           </Button>
+          {isTelegramChannel && (
+            <Button
+              onClick={handleRunParsing}
+              disabled={runState === 'starting' || isRunning}
+            >
+              {runState === 'starting'
+                ? 'Запускаем…'
+                : isRunning
+                  ? 'Парсинг выполняется…'
+                  : 'Запустить парсинг сейчас'}
+            </Button>
+          )}
         </div>
+        {isTelegramChannel && runState === 'started' && (
+          <Text className="mb-4 text-sm text-green-600">
+            Парсинг запущен. Обновление произойдёт автоматически через
+            несколько секунд.
+          </Text>
+        )}
+        {isTelegramChannel && runState === 'error' && runError && (
+          <Text className="mb-4 text-sm text-red-600">{runError}</Text>
+        )}
 
         {/* Current Status */}
         {parsingStatus && (

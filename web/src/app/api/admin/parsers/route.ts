@@ -51,7 +51,9 @@ export async function GET() {
             ? 'косметика'
             : channel.profile === 'household'
               ? 'хозтовары'
-              : 'цветы';
+              : channel.profile === 'market'
+                ? 'рынок (AI-карточки)'
+                : 'цветы';
         parsers.push({
           id: `tg-${index}`,
           name: channel.name,
