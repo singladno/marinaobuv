@@ -31,6 +31,24 @@ const BATCH_SIZE =
   Number.isFinite(envBatchSize) && envBatchSize >= 1
     ? Math.floor(envBatchSize)
     : 100;
+const WA_BATCH_SIZE = Math.min(1000, Math.max(BATCH_SIZE, 500));
+
+function extractS3KeyFromUrl(url: string): string | null {
+  const cdnBase = (process.env.CDN_BASE_URL || '').replace(/\/+$/, '');
+  if (cdnBase && url.startsWith(`${cdnBase}/`)) {
+    return decodeURIComponent(url.slice(cdnBase.length + 1));
+  }
+  try {
+    const pathname = new URL(url).pathname.replace(/^\/+/, '');
+    const bucket = process.env.S3_BUCKET;
+    if (bucket && pathname.startsWith(`${bucket}/`)) {
+      return decodeURIComponent(pathname.slice(bucket.length + 1));
+    }
+    return pathname ? decodeURIComponent(pathname) : null;
+  } catch {
+    return null;
+  }
+}
 
 function parseArgs(): { dryRun: boolean; months: number; limit: number | null } {
   const args = process.argv.slice(2);
@@ -113,8 +131,20 @@ async function main() {
     `Found ${totalMediaStrip} products referenced only by orders/purchases older than cutoff with media to strip`
   );
 
+  const waMediaWhere = {
+    createdAt: { lt: cutoff },
+    mediaS3Url: { not: null },
+  };
+  const totalWaMedia = await prisma.waAdminMessage.count({
+    where: waMediaWhere,
+  });
+  console.log(
+    `Found ${totalWaMedia} WhatsApp admin messages older than cutoff with S3 media to strip`
+  );
+
   let productsDeleted = 0;
   let productsStripped = 0;
+  let waMediaStripped = 0;
   let productsSkipped = 0;
   let s3KeysTotal = 0;
   let s3Deleted = 0;
@@ -141,6 +171,9 @@ async function main() {
     });
     console.log(
       `[DRY RUN] Would strip media from ${totalMediaStrip} old-order products: ${stripImages} images, ${stripVideos} videos`
+    );
+    console.log(
+      `[DRY RUN] Would strip S3 media from ${totalWaMedia} old WhatsApp admin messages`
     );
   } else {
     let cursorId: string | undefined;
@@ -285,10 +318,66 @@ async function main() {
         `  strip batch: ${batch.length} products, ${keys.length} S3 keys, ${failed.size} failed (total stripped=${productsStripped}/${totalMediaStrip})`
       );
     }
+
+    // Strip S3 media from old WhatsApp admin messages (text & chat history stay intact)
+    let waCursor: string | undefined;
+    let waProcessed = 0;
+    while (limit === null || waProcessed < limit) {
+      const take =
+        limit === null
+          ? WA_BATCH_SIZE
+          : Math.min(WA_BATCH_SIZE, limit - waProcessed);
+      const batch = await prisma.waAdminMessage.findMany({
+        where: waCursor
+          ? { ...waMediaWhere, id: { gt: waCursor } }
+          : waMediaWhere,
+        take,
+        orderBy: { id: 'asc' },
+        select: { id: true, mediaS3Url: true },
+      });
+
+      if (batch.length === 0) break;
+      waCursor = batch[batch.length - 1]!.id;
+      waProcessed += batch.length;
+
+      const entries = batch.map(m => ({
+        id: m.id,
+        key: m.mediaS3Url ? extractS3KeyFromUrl(m.mediaS3Url) : null,
+      }));
+      const keys = entries
+        .map(e => e.key)
+        .filter((k): k is string => !!k);
+
+      s3KeysTotal += keys.length;
+      const failed = new Set<string>();
+      if (keys.length > 0) {
+        const res = await deleteObjects(keys);
+        s3Deleted += res.deleted;
+        s3Errors += res.errors;
+        for (const k of res.failedKeys) failed.add(k);
+      }
+
+      const okIds = entries
+        .filter(e => e.key && !failed.has(e.key))
+        .map(e => e.id);
+
+      const updated =
+        okIds.length > 0
+          ? await prisma.waAdminMessage.updateMany({
+              where: { id: { in: okIds } },
+              data: { mediaS3Url: null },
+            })
+          : { count: 0 };
+      waMediaStripped += updated.count;
+
+      console.log(
+        `  wa-media batch: ${updated.count}/${batch.length} messages, ${keys.length} S3 keys, ${failed.size} failed (total waStripped=${waMediaStripped}/${totalWaMedia})`
+      );
+    }
   }
 
   console.log(
-    `[${new Date().toISOString()}] ✅ Cleanup finished: productsDeleted=${productsDeleted}, productsStripped=${productsStripped}, productsSkipped=${productsSkipped}, s3Keys=${s3KeysTotal}, s3Deleted=${s3Deleted}, s3Errors=${s3Errors}, referencedKept=${totalReferenced}`
+    `[${new Date().toISOString()}] ✅ Cleanup finished: productsDeleted=${productsDeleted}, productsStripped=${productsStripped}, waMediaStripped=${waMediaStripped}, productsSkipped=${productsSkipped}, s3Keys=${s3KeysTotal}, s3Deleted=${s3Deleted}, s3Errors=${s3Errors}, referencedKept=${totalReferenced}`
   );
 
   if (s3Errors > 0) {
