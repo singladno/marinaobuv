@@ -19,7 +19,11 @@ import {
   type TelegramChannelConfig,
   type TelegramParserProfile,
 } from '../telegram-channels';
-import { getTextModel } from '../llm-models';
+import { getTextModel, getVisionModel } from '../llm-models';
+import {
+  generateMarketCardImage,
+  type MarketCardCopy,
+} from './market-card-image-service';
 
 interface TelegramMessageGroup {
   messageIds: string[];
@@ -76,7 +80,7 @@ export class TelegramParser {
       return parts.length > 0 ? parts.join(', ') : null;
     }
 
-    if (profile === 'household') {
+    if (profile === 'household' || profile === 'market') {
       const parts: string[] = [];
       const place = text.match(/Место\s*:\s*([^\n]+)/i);
       if (place) parts.push(place[1].trim());
@@ -596,6 +600,162 @@ export class TelegramParser {
   }
 
   /**
+   * Analyze market photo + manager caption with Vision LLM (e.g. Immers qwen3.6-35b-a3b)
+   * and extract product card fields, supplier contacts, and infographic copy.
+   */
+  private async analyzeMarketProductWithVision(
+    textContent: string,
+    imageBuffer: Buffer
+  ): Promise<{
+    name: string;
+    description: string;
+    buyPrice: number;
+    pricePair: number;
+    sizes?: Array<{ size: string; count: number }>;
+    supplierName: string | null;
+    supplierPhone: string | null;
+    supplierLocation: string | null;
+    cardCopy: MarketCardCopy;
+  }> {
+    const {
+      TELEGRAM_MARKET_ANALYSIS_SYSTEM_PROMPT,
+      TELEGRAM_MARKET_ANALYSIS_USER_PROMPT,
+    } = await import('../prompts/telegram-market-analysis-prompts');
+    const { createLlmClient } = await import('../llm-client-config');
+    const { llmRateLimiter } = await import('../llm-rate-limiter');
+
+    const groq = await createLlmClient();
+    const model = getVisionModel();
+    const dataUrl = `data:image/jpeg;base64,${imageBuffer.toString('base64')}`;
+
+    await llmRateLimiter.acquire();
+    const completion = await groq.chat.completions.create({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content: TELEGRAM_MARKET_ANALYSIS_SYSTEM_PROMPT,
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: TELEGRAM_MARKET_ANALYSIS_USER_PROMPT(textContent),
+            },
+            {
+              type: 'image_url',
+              image_url: { url: dataUrl },
+            },
+          ] as any,
+        },
+      ],
+      temperature: 0.2,
+      max_tokens: 4000,
+    });
+
+    const responseText = completion.choices[0]?.message?.content;
+    if (!responseText) {
+      throw new Error('Empty Vision LLM response for market profile');
+    }
+
+    const cleanedResponse = responseText
+      .replace(/```json\n?/g, '')
+      .replace(/```\n?/g, '')
+      .trim();
+    const jsonMatch = cleanedResponse.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleanedResponse);
+
+    const buyPrice =
+      typeof parsed.unitPrice === 'number' && parsed.unitPrice > 0
+        ? parsed.unitPrice
+        : 0;
+    const pricePair =
+      typeof parsed.sellPrice === 'number' && parsed.sellPrice > 0
+        ? parsed.sellPrice
+        : Math.round(buyPrice * 1.3);
+
+    let sizes: Array<{ size: string; count: number }> | undefined;
+    const qty = typeof parsed.amount === 'number' ? parsed.amount : null;
+    if (qty != null && qty > 0) {
+      sizes = [{ size: 'шт', count: qty }];
+    } else if (Array.isArray(parsed.sizes) && parsed.sizes.length > 0) {
+      sizes = parsed.sizes.map((s: any) => ({
+        size: String(s.size || 'шт'),
+        count: Number(s.count) || 1,
+      }));
+    }
+
+    const name =
+      typeof parsed.name === 'string' && parsed.name.trim()
+        ? parsed.name.trim()
+        : 'Товар с рынка';
+    const description =
+      typeof parsed.description === 'string' ? parsed.description.trim() : '';
+
+    const supplierName =
+      typeof parsed.supplierName === 'string' && parsed.supplierName.trim()
+        ? parsed.supplierName.trim()
+        : null;
+    const supplierPhoneRaw =
+      typeof parsed.supplierPhone === 'string' && parsed.supplierPhone.trim()
+        ? parsed.supplierPhone.replace(/[^\d+]/g, '')
+        : null;
+    const supplierPhone =
+      supplierPhoneRaw && supplierPhoneRaw.length >= 10
+        ? supplierPhoneRaw
+        : null;
+    const supplierLocation =
+      typeof parsed.supplierLocation === 'string' &&
+      parsed.supplierLocation.trim()
+        ? parsed.supplierLocation.trim()
+        : null;
+
+    const cardBullets = Array.isArray(parsed.cardBullets)
+      ? parsed.cardBullets
+          .filter(
+            (b: unknown): b is string =>
+              typeof b === 'string' && b.trim().length > 0
+          )
+          .slice(0, 3)
+      : [];
+
+    const cardCopy: MarketCardCopy = {
+      name,
+      cardHeadline:
+        typeof parsed.cardHeadline === 'string' && parsed.cardHeadline.trim()
+          ? parsed.cardHeadline.trim()
+          : name,
+      cardSubheadline:
+        typeof parsed.cardSubheadline === 'string' &&
+        parsed.cardSubheadline.trim()
+          ? parsed.cardSubheadline.trim()
+          : 'Отличное качество по выгодной цене',
+      cardBullets,
+      cardScene:
+        typeof parsed.cardScene === 'string' && parsed.cardScene.trim()
+          ? parsed.cardScene.trim()
+          : 'светлый современный интерьер, студийный свет',
+    };
+
+    logger.debug(
+      `✅ Market Vision analysis: name="${name}", buy=${buyPrice}, sell=${pricePair} (+30%), supplier=${supplierName || supplierPhone || 'none'}`
+    );
+
+    return {
+      name,
+      description,
+      buyPrice,
+      pricePair,
+      sizes,
+      supplierName,
+      supplierPhone,
+      supplierLocation,
+      cardCopy,
+    };
+  }
+
+  /**
    * Create product from message group with S3 upload and GROQ analysis
    */
   private async resolveCategory(profile: TelegramParserProfile) {
@@ -650,7 +810,7 @@ export class TelegramParser {
       return category;
     }
 
-    if (profile === 'household') {
+    if (profile === 'household' || profile === 'market') {
       let category = await this.prisma.category.findFirst({
         where: {
           OR: [
@@ -724,6 +884,16 @@ export class TelegramParser {
   ): Promise<string> {
     const defaultCategory = await this.resolveCategory(channel.profile);
 
+    // Market profile: Vision LLM (photo + caption) -> AI infographic card -> S3 + Product
+    if (channel.profile === 'market') {
+      return this.createMarketProductFromGroup(
+        group,
+        providerId,
+        channel,
+        defaultCategory.id
+      );
+    }
+
     // Run LLM analysis FIRST — never create a product or mark messages processed if LLM fails
     logger.debug(`🤖 Analyzing Telegram group with LLM...`);
     const analysis = await this.analyzeTelegramProductWithGroq(
@@ -795,6 +965,199 @@ export class TelegramParser {
 
     logger.debug(
       `✅ Created product ${product.id} from ${group.messageIds.length} messages`
+    );
+    return product.id;
+  }
+
+  /**
+   * Market profile pipeline:
+   * 1. Ensure first photo buffer is downloaded
+   * 2. Vision LLM reads product from photo + parses price/qty/supplier from caption
+   * 3. Resolve/upsert supplier Provider from caption (not manager's Telegram account)
+   * 4. Save original market photo to S3 as sourceScreenshotUrl
+   * 5. Generate marketplace-ready infographic card image (fallback to original if unavailable)
+   * 6. Create active Product + ProductImages
+   */
+  private async createMarketProductFromGroup(
+    group: TelegramMessageGroup,
+    fallbackProviderId: string,
+    channel: TelegramChannelConfig,
+    categoryId: string
+  ): Promise<string> {
+    if (group.images.length === 0) {
+      throw new Error('Market profile requires at least one product photo');
+    }
+
+    const firstImg = group.images[0];
+    let firstBuffer: Buffer | null =
+      firstImg.buffer && Buffer.isBuffer(firstImg.buffer)
+        ? firstImg.buffer
+        : null;
+
+    if (!firstBuffer && firstImg.tgMessageId) {
+      firstBuffer = await this.downloadTelegramImageByMessageId(
+        firstImg.tgMessageId,
+        channel.id
+      );
+      if (firstBuffer) firstImg.buffer = firstBuffer;
+    }
+
+    if (!firstBuffer) {
+      throw new Error('Failed to download source photo for market product');
+    }
+
+    // 1. Vision + text analysis
+    const analysis = await this.analyzeMarketProductWithVision(
+      group.text,
+      firstBuffer
+    );
+
+    // 2. Resolve supplier from caption if present
+    let effectiveProviderId = fallbackProviderId;
+    if (analysis.supplierPhone || analysis.supplierName) {
+      const existingByPhone = analysis.supplierPhone
+        ? await this.prisma.provider.findFirst({
+            where: { phone: analysis.supplierPhone },
+          })
+        : null;
+
+      if (existingByPhone) {
+        effectiveProviderId = existingByPhone.id;
+      } else {
+        const providerName =
+          analysis.supplierName && analysis.supplierPhone
+            ? `${analysis.supplierName} (${analysis.supplierPhone})`
+            : analysis.supplierName || analysis.supplierPhone!;
+        const existingByName = await this.prisma.provider.findUnique({
+          where: { name: providerName },
+        });
+        if (existingByName) {
+          effectiveProviderId = existingByName.id;
+        } else {
+          const created = await this.prisma.provider.create({
+            data: {
+              name: providerName,
+              phone: analysis.supplierPhone,
+              location: analysis.supplierLocation,
+            },
+          });
+          effectiveProviderId = created.id;
+        }
+      }
+    }
+
+    // 3. Create Product (active immediately)
+    const product = await this.prisma.product.create({
+      data: {
+        name: analysis.name,
+        slug: createSlug(`market-product-${Date.now()}`),
+        article: generateArticleNumber(),
+        categoryId,
+        providerId: effectiveProviderId,
+        pricePair: analysis.pricePair,
+        buyPrice: analysis.buyPrice,
+        currency: 'RUB',
+        description: analysis.description.substring(0, 2000),
+        source: 'TG' as ProductSource,
+        measurementUnit: 'PIECES',
+        ...(analysis.sizes ? { sizes: analysis.sizes } : {}),
+        sourceMessageIds: group.messageIds,
+        isActive: true,
+        batchProcessingStatus: 'completed',
+      },
+    });
+
+    // 4. Upload original market photo to S3 as sourceScreenshotUrl
+    const origKey = getObjectKey({
+      productId: product.id,
+      ext: 'jpg',
+    });
+    await uploadImage(origKey, firstBuffer, 'image/jpeg');
+    const origUrl = getPublicUrl(origKey);
+
+    await this.prisma.product.update({
+      where: { id: product.id },
+      data: {
+        sourceScreenshotUrl: origUrl,
+        sourceScreenshotKey: origKey,
+      },
+    });
+
+    // 5. Generate AI infographic product card (fallback to original photo if failed/unconfigured)
+    const generatedCard = await generateMarketCardImage(
+      firstBuffer,
+      'image/jpeg',
+      analysis.cardCopy
+    );
+
+    if (generatedCard) {
+      const ext = generatedCard.mimeType.includes('png')
+        ? 'png'
+        : generatedCard.mimeType.includes('webp')
+          ? 'webp'
+          : 'jpg';
+      const cardKey = getObjectKey({
+        productId: product.id,
+        ext,
+      });
+      await uploadImage(cardKey, generatedCard.buffer, generatedCard.mimeType);
+      const cardUrl = getPublicUrl(cardKey);
+
+      await this.prisma.productImage.create({
+        data: {
+          productId: product.id,
+          url: cardUrl,
+          key: cardKey,
+          sort: 0,
+          isPrimary: true,
+          color: 'разноцветный',
+          isActive: true,
+        },
+      });
+    } else {
+      await this.prisma.productImage.create({
+        data: {
+          productId: product.id,
+          url: origUrl,
+          key: origKey,
+          sort: 0,
+          isPrimary: true,
+          color: 'разноцветный',
+          isActive: true,
+        },
+      });
+    }
+
+    // 6. Upload any additional photos from the same post
+    if (group.images.length > 1) {
+      const extraUploaded = await this.uploadTelegramImagesToS3(
+        product.id,
+        group.images.slice(1),
+        channel.id
+      );
+      for (let i = 0; i < extraUploaded.length; i++) {
+        await this.prisma.productImage.create({
+          data: {
+            productId: product.id,
+            url: extraUploaded[i].url,
+            key: extraUploaded[i].key,
+            sort: i + 1,
+            isPrimary: false,
+            color: 'разноцветный',
+            isActive: true,
+          },
+        });
+      }
+    }
+
+    // 7. Mark messages as processed
+    await this.prisma.telegramMessage.updateMany({
+      where: { id: { in: group.messageIds } },
+      data: { processed: true },
+    });
+
+    logger.debug(
+      `✅ Created market AI product ${product.id} (aiCard=${Boolean(generatedCard)})`
     );
     return product.id;
   }

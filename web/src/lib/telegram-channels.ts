@@ -6,7 +6,11 @@
 
 import { env } from './env';
 
-export type TelegramParserProfile = 'flowers' | 'cosmetics' | 'household';
+export type TelegramParserProfile =
+  | 'flowers'
+  | 'cosmetics'
+  | 'household'
+  | 'market';
 
 export interface TelegramChannelConfig {
   /** Channel username (@name) or numeric id (-100...) */
@@ -20,6 +24,7 @@ const PROFILE_DEFAULT_NAMES: Record<TelegramParserProfile, string> = {
   flowers: 'Telegram — цветы',
   cosmetics: 'Telegram — косметика',
   household: 'Telegram — хозтовары',
+  market: 'Telegram — рынок (AI-карточки)',
 };
 
 /** Normalize channel id: ensure @ for usernames; keep numeric / -100 ids as-is. */
@@ -34,7 +39,12 @@ export function normalizeChannelId(channelId: string): string {
 }
 
 function isProfile(value: string): value is TelegramParserProfile {
-  return value === 'flowers' || value === 'cosmetics' || value === 'household';
+  return (
+    value === 'flowers' ||
+    value === 'cosmetics' ||
+    value === 'household' ||
+    value === 'market'
+  );
 }
 
 /**
