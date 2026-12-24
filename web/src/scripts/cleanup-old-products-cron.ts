@@ -9,6 +9,8 @@
  * Safety:
  * - Products referenced by OrderItem or PurchaseItem are NOT deleted
  *   (to preserve order/purchase history); they are deactivated if still active.
+ * - If all such orders/purchases are also older than the cutoff, the product's
+ *   images, videos and screenshot are removed from S3 and the DB (row is kept).
  * - A product row is deleted only after all its S3 objects were deleted,
  *   so failed S3 deletes never leave billable orphan files.
  *
@@ -78,6 +80,23 @@ async function main() {
     OR: [{ orderItems: { some: {} } }, { purchaseItems: { some: {} } }],
   };
 
+  // Kept for old order/purchase history only: rows stay (FK targets), media is stripped.
+  const mediaStripWhere = {
+    createdAt: { lt: cutoff },
+    orderItems: { none: { order: { createdAt: { gte: cutoff } } } },
+    purchaseItems: { none: { purchase: { createdAt: { gte: cutoff } } } },
+    AND: [
+      { OR: [{ orderItems: { some: {} } }, { purchaseItems: { some: {} } }] },
+      {
+        OR: [
+          { images: { some: {} } },
+          { videos: { some: {} } },
+          { sourceScreenshotKey: { not: null } },
+        ],
+      },
+    ],
+  };
+
   const totalDeletable = await prisma.product.count({ where: deletableWhere });
   const totalReferenced = await prisma.product.count({
     where: referencedWhere,
@@ -87,7 +106,15 @@ async function main() {
     `Found ${totalDeletable} deletable products and ${totalReferenced} order/purchase-referenced products older than ${cutoff.toISOString()}`
   );
 
+  const totalMediaStrip = await prisma.product.count({
+    where: mediaStripWhere,
+  });
+  console.log(
+    `Found ${totalMediaStrip} products referenced only by orders/purchases older than cutoff with media to strip`
+  );
+
   let productsDeleted = 0;
+  let productsStripped = 0;
   let productsSkipped = 0;
   let s3KeysTotal = 0;
   let s3Deleted = 0;
@@ -105,6 +132,15 @@ async function main() {
     });
     console.log(
       `[DRY RUN] Would delete ${totalDeletable} products, ${images} images, ${videos} videos, ${screenshots} screenshots from S3`
+    );
+    const stripImages = await prisma.productImage.count({
+      where: { product: mediaStripWhere },
+    });
+    const stripVideos = await prisma.productVideo.count({
+      where: { product: mediaStripWhere },
+    });
+    console.log(
+      `[DRY RUN] Would strip media from ${totalMediaStrip} old-order products: ${stripImages} images, ${stripVideos} videos`
     );
   } else {
     let cursorId: string | undefined;
@@ -179,10 +215,80 @@ async function main() {
         `Deactivated ${deactivated.count} old products kept for order/purchase history`
       );
     }
+
+    // Strip media from products referenced only by old orders/purchases
+    let stripCursor: string | undefined;
+    let stripProcessed = 0;
+    while (limit === null || stripProcessed < limit) {
+      const take =
+        limit === null
+          ? BATCH_SIZE
+          : Math.min(BATCH_SIZE, limit - stripProcessed);
+      const batch = await prisma.product.findMany({
+        where: stripCursor
+          ? { ...mediaStripWhere, id: { gt: stripCursor } }
+          : mediaStripWhere,
+        take,
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          sourceScreenshotKey: true,
+          images: { select: { id: true, key: true } },
+          videos: { select: { id: true, key: true } },
+        },
+      });
+
+      if (batch.length === 0) break;
+      stripCursor = batch[batch.length - 1]!.id;
+      stripProcessed += batch.length;
+
+      const keys = batch.flatMap(p =>
+        [
+          p.sourceScreenshotKey,
+          ...p.images.map(i => i.key),
+          ...p.videos.map(v => v.key),
+        ].filter((k): k is string => !!k)
+      );
+
+      s3KeysTotal += keys.length;
+      const failed = new Set<string>();
+      if (keys.length > 0) {
+        const res = await deleteObjects(keys);
+        s3Deleted += res.deleted;
+        s3Errors += res.errors;
+        for (const k of res.failedKeys) failed.add(k);
+      }
+
+      const imageIds = batch.flatMap(p =>
+        p.images.filter(i => !i.key || !failed.has(i.key)).map(i => i.id)
+      );
+      const videoIds = batch.flatMap(p =>
+        p.videos.filter(v => !v.key || !failed.has(v.key)).map(v => v.id)
+      );
+      const screenshotIds = batch
+        .filter(
+          p => p.sourceScreenshotKey && !failed.has(p.sourceScreenshotKey)
+        )
+        .map(p => p.id);
+
+      await prisma.$transaction([
+        prisma.productImage.deleteMany({ where: { id: { in: imageIds } } }),
+        prisma.productVideo.deleteMany({ where: { id: { in: videoIds } } }),
+        prisma.product.updateMany({
+          where: { id: { in: screenshotIds } },
+          data: { sourceScreenshotKey: null, sourceScreenshotUrl: null },
+        }),
+      ]);
+      productsStripped += batch.length;
+
+      console.log(
+        `  strip batch: ${batch.length} products, ${keys.length} S3 keys, ${failed.size} failed (total stripped=${productsStripped}/${totalMediaStrip})`
+      );
+    }
   }
 
   console.log(
-    `[${new Date().toISOString()}] ✅ Cleanup finished: productsDeleted=${productsDeleted}, productsSkipped=${productsSkipped}, s3Keys=${s3KeysTotal}, s3Deleted=${s3Deleted}, s3Errors=${s3Errors}, referencedKept=${totalReferenced}`
+    `[${new Date().toISOString()}] ✅ Cleanup finished: productsDeleted=${productsDeleted}, productsStripped=${productsStripped}, productsSkipped=${productsSkipped}, s3Keys=${s3KeysTotal}, s3Deleted=${s3Deleted}, s3Errors=${s3Errors}, referencedKept=${totalReferenced}`
   );
 
   if (s3Errors > 0) {
