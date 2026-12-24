@@ -24,7 +24,11 @@ import { PrismaClient } from '@prisma/client';
 import { deleteObjects } from '../lib/storage';
 
 const prisma = new PrismaClient();
-const BATCH_SIZE = 100;
+const envBatchSize = Number(process.env.CLEANUP_BATCH_SIZE);
+const BATCH_SIZE =
+  Number.isFinite(envBatchSize) && envBatchSize >= 1
+    ? Math.floor(envBatchSize)
+    : 100;
 
 function parseArgs(): { dryRun: boolean; months: number; limit: number | null } {
   const args = process.argv.slice(2);
@@ -109,10 +113,12 @@ async function main() {
     while (limit === null || processed < limit) {
       const take =
         limit === null ? BATCH_SIZE : Math.min(BATCH_SIZE, limit - processed);
+      // Keyset pagination: a Prisma cursor would point at a row we just deleted.
       const batch = await prisma.product.findMany({
-        where: deletableWhere,
+        where: cursorId
+          ? { ...deletableWhere, id: { gt: cursorId } }
+          : deletableWhere,
         take,
-        ...(cursorId ? { skip: 1, cursor: { id: cursorId } } : {}),
         orderBy: { id: 'asc' },
         select: {
           id: true,
