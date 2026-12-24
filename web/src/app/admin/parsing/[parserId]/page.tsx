@@ -480,6 +480,7 @@ export default function ParserDetailPage() {
         <UnifiedDataTable<ParsingHistoryItem>
           data={parsingHistory}
           columns={createParsingHistoryColumns()}
+          className="[&_th]:text-left [&_td]:text-left"
           loading={loading}
           error={error}
           pagination={
