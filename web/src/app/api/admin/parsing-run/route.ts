@@ -1,26 +1,60 @@
+import { spawn } from 'child_process';
+import { existsSync, mkdirSync } from 'fs';
+import path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 
 import { requireAuth } from '@/lib/server/auth-helpers';
 import { logger } from '@/lib/server/logger';
-import { prisma } from '@/lib/server/db';
-import { TelegramParser } from '@/lib/services/telegram-parser';
 import { ParsingCoordinator } from '@/lib/services/parsing-coordinator';
 import { ParsingProgressService } from '@/lib/services/parsing-progress-service';
-import {
-  getTelegramChannels,
-  getTelegramChannelById,
-} from '@/lib/telegram-channels';
-import { telegramMTProtoFetcher } from '@/lib/telegram-mtproto-fetcher';
+import { getTelegramChannelById } from '@/lib/telegram-channels';
+import { isTelegramParserLockHeld } from '@/lib/telegram-parser-lock';
+
+/**
+ * Launch the parser as an orphaned background process. Running it inside the
+ * Next.js server made PM2 kill the whole site on memory limit, leaving the
+ * history row stuck in "running".
+ */
+function spawnParserWorker(channelId: string, parsingHistoryId: string) {
+  const cwd = process.cwd();
+  const tsxCli = path.join(cwd, 'node_modules/tsx/dist/cli.mjs');
+  const script = path.join(cwd, 'src/scripts/telegram-parser-cron.ts');
+  if (!existsSync(tsxCli) || !existsSync(script)) {
+    throw new Error('Telegram parser worker is not available on this server');
+  }
+  mkdirSync(path.join(cwd, 'logs'), { recursive: true });
+
+  return new Promise<void>((resolve, reject) => {
+    // The shell backgrounds the worker and exits, so the worker is reparented
+    // away from the PM2-managed process tree.
+    const shell = spawn(
+      '/bin/sh',
+      [
+        '-c',
+        'nohup "$0" "$@" </dev/null >>logs/telegram-parser.log 2>&1 &',
+        process.execPath,
+        tsxCli,
+        script,
+        '--manual-channel',
+        channelId,
+        '--history-id',
+        parsingHistoryId,
+      ],
+      { cwd, env: process.env, detached: true, stdio: 'ignore' }
+    );
+    shell.once('error', reject);
+    shell.once('exit', code =>
+      code === 0
+        ? resolve()
+        : reject(new Error(`Failed to start parser worker (exit ${code})`))
+    );
+  });
+}
 
 /**
  * POST /api/admin/parsing-run { sourceId }
  * Manually (re)parse one Telegram channel now, in the background.
  * Returns 202 immediately; progress is visible via parsing-history/status.
- *
- * NOTE: cron (telegram-parser-cron.ts) holds a process lock file, but this
- * in-process run does not. ParsingCoordinator prevents overlapping runs
- * recorded in ParsingHistory. GramJS session is force-destroyed afterwards,
- * mirroring the cron script.
  */
 export async function POST(request: NextRequest) {
   const auth = await requireAuth(request, 'ADMIN');
@@ -40,18 +74,20 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const channel = getTelegramChannelById(sourceId);
-  if (!channel) {
-    // Fall back to exact match against configured channels
-    const found = getTelegramChannels().find(c => c.id === sourceId);
-    if (!found) {
-      return NextResponse.json(
-        { error: 'Telegram channel not configured' },
-        { status: 404 }
-      );
-    }
+  const target = getTelegramChannelById(sourceId);
+  if (!target) {
+    return NextResponse.json(
+      { error: 'Telegram channel not configured' },
+      { status: 404 }
+    );
   }
-  const target = channel ?? getTelegramChannels().find(c => c.id === sourceId)!;
+
+  if (isTelegramParserLockHeld()) {
+    return NextResponse.json(
+      { error: 'Telegram parser is already running' },
+      { status: 409 }
+    );
+  }
 
   const guard = await ParsingCoordinator.canStartParsing({
     type: 'manual',
@@ -70,42 +106,18 @@ export async function POST(request: NextRequest) {
     target.id
   );
 
-  // Fire-and-forget: the admin page polls status/history every 5s.
-  (async () => {
-    const progressService = new ParsingProgressService();
-    progressService.setParsingHistoryId(parsingHistoryId);
-    try {
-      const parser = new TelegramParser(prisma);
-      const result = await parser.parseChannel(target, { hoursBack: 48 });
-      await progressService.updateProgress({
-        status: 'completed',
-        messagesRead: result.messagesRead,
-        productsCreated: result.productsCreated,
-      });
-    } catch (error) {
-      logger.error(
-        { err: error, channelId: target.id },
-        'Manual Telegram parse failed'
-      );
-      await progressService
-        .updateProgress({
-          status: 'failed',
-          errorMessage:
-            error instanceof Error ? error.message : 'Unknown error',
-          messagesRead: 0,
-          productsCreated: 0,
-        })
-        .catch(() => {});
-    } finally {
-      try {
-        await telegramMTProtoFetcher.forceDestroy();
-      } catch {
-        /* ignore */
-      }
-    }
-  })().catch(err =>
-    logger.error({ err }, 'Manual Telegram parse crashed')
-  );
+  try {
+    await spawnParserWorker(target.id, parsingHistoryId);
+  } catch (error) {
+    logger.error(
+      { err: error, channelId: target.id },
+      'Failed to start manual Telegram parse'
+    );
+    const message =
+      error instanceof Error ? error.message : 'Failed to start parser';
+    await new ParsingProgressService(parsingHistoryId).markFailed(message);
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 
   return NextResponse.json(
     { parsingHistoryId, channelId: target.id },

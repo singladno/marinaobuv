@@ -32,6 +32,49 @@ export function getRetryAfterSeconds(error: unknown): number | null {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 }
 
+function groqErrorStatus(error: unknown): number | undefined {
+  const groqError = error as GroqAPIError;
+  return groqError?.status || groqError?.statusCode;
+}
+
+function groqErrorMessage(error: unknown): string {
+  const groqError = error as GroqAPIError;
+  return (
+    groqError?.error?.message?.toLowerCase() || String(error).toLowerCase()
+  );
+}
+
+/** True for HTTP 429 / provider "rate limit exceeded" responses. */
+export function isLlmRateLimitError(error: unknown): boolean {
+  if (!error) return false;
+  const status = groqErrorStatus(error);
+  const message = groqErrorMessage(error);
+  return (
+    status === 429 ||
+    message.includes('rate limit') ||
+    message.includes('rate_limit')
+  );
+}
+
+/**
+ * Daily/window quota (Immers Retry-After of hours), as opposed to a short RPM bump.
+ * Long Retry-After must abort the rest of the batch instead of spinning.
+ */
+export function isLlmQuotaExhausted(error: unknown): boolean {
+  if (!isLlmRateLimitError(error)) return false;
+  const retryAfter = getRetryAfterSeconds(error);
+  return retryAfter != null && retryAfter > 120;
+}
+
+export function llmQuotaExceededMessage(error: unknown): string {
+  const retryAfter = getRetryAfterSeconds(error);
+  if (retryAfter != null && retryAfter > 0) {
+    const minutes = Math.max(1, Math.ceil(retryAfter / 60));
+    return `LLM quota exceeded; retry after ~${minutes} min`;
+  }
+  return 'LLM quota exceeded; retry later';
+}
+
 /**
  * Check if error is a Groq API error that should be retried
  */
@@ -226,6 +269,8 @@ export async function groqChatCompletion(
     baseDelayMs?: number;
     maxDelayMs?: number;
     timeoutMs?: number;
+    /** Disable the SDK's own retries so a long Retry-After fails fast here. */
+    disableSdkRetries?: boolean;
   }
 ): Promise<Awaited<ReturnType<Groq['chat']['completions']['create']>>> {
   // Thinking models can emit empty JSON when reasoning eats max_tokens.
@@ -257,7 +302,9 @@ export async function groqChatCompletion(
       });
 
       // Execute Groq API call
-      const groqPromise = groq.chat.completions.create(requestParams);
+      const groqPromise = options?.disableSdkRetries
+        ? groq.chat.completions.create(requestParams, { maxRetries: 0 })
+        : groq.chat.completions.create(requestParams);
 
       // Race between Groq call and timeout
       return Promise.race([groqPromise, timeoutPromise]);

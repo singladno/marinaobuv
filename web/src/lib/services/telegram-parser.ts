@@ -24,6 +24,12 @@ import {
   generateMarketCardImage,
   type MarketCardCopy,
 } from './market-card-image-service';
+import {
+  groqChatCompletion,
+  isLlmQuotaExhausted,
+  isLlmRateLimitError,
+  llmQuotaExceededMessage,
+} from './groq-api-wrapper';
 
 interface TelegramMessageGroup {
   messageIds: string[];
@@ -51,6 +57,10 @@ export interface ParseChannelOptions {
   monthsBack?: number;
   /** @deprecated Use monthsBack. Treated as monthsBack=6. */
   fetchAll?: boolean;
+  /** Stop taking new posts after this epoch ms; the rest stays for the next run. */
+  deadline?: number;
+  /** Called after each created product so callers can record partial progress. */
+  onProgress?: (messagesRead: number, productsCreated: number) => void;
 }
 
 export class TelegramParser {
@@ -622,37 +632,50 @@ export class TelegramParser {
       TELEGRAM_MARKET_ANALYSIS_USER_PROMPT,
     } = await import('../prompts/telegram-market-analysis-prompts');
     const { createLlmClient } = await import('../llm-client-config');
-    const { llmRateLimiter } = await import('../llm-rate-limiter');
 
     const groq = await createLlmClient();
     const model = getVisionModel();
     const dataUrl = `data:image/jpeg;base64,${imageBuffer.toString('base64')}`;
 
-    await llmRateLimiter.acquire();
-    const completion = await groq.chat.completions.create({
-      model,
-      messages: [
-        {
-          role: 'system',
-          content: TELEGRAM_MARKET_ANALYSIS_SYSTEM_PROMPT,
-        },
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: TELEGRAM_MARKET_ANALYSIS_USER_PROMPT(textContent),
-            },
-            {
-              type: 'image_url',
-              image_url: { url: dataUrl },
-            },
-          ] as any,
-        },
-      ],
-      temperature: 0.2,
-      max_tokens: 4000,
-    });
+    const completion = await groqChatCompletion(
+      groq,
+      {
+        model,
+        messages: [
+          {
+            role: 'system',
+            content: TELEGRAM_MARKET_ANALYSIS_SYSTEM_PROMPT,
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: TELEGRAM_MARKET_ANALYSIS_USER_PROMPT(textContent),
+              },
+              {
+                type: 'image_url',
+                image_url: { url: dataUrl },
+              },
+            ] as any,
+          },
+        ],
+        temperature: 0.2,
+        max_tokens: 4000,
+      },
+      `telegram-market-vision-${Date.now()}`,
+      {
+        maxRetries: 5,
+        baseDelayMs: 2000,
+        maxDelayMs: 60000,
+        timeoutMs: 120000,
+        disableSdkRetries: true,
+      }
+    );
+
+    if (!('choices' in completion)) {
+      throw new Error('Unexpected response type from Vision LLM API');
+    }
 
     const responseText = completion.choices[0]?.message?.content;
     if (!responseText) {
@@ -1487,7 +1510,15 @@ export class TelegramParser {
       }
 
       let productsCreated = 0;
+      let consecutiveRateLimits = 0;
+      options.onProgress?.(savedMessages.length, 0);
       for (let i = 0; i < groups.length; i++) {
+        if (options.deadline != null && Date.now() >= options.deadline) {
+          console.log(
+            `\n[Telegram Parser] Time budget reached; ${groups.length - i} posts left for the next run`
+          );
+          break;
+        }
         const group = groups[i];
         const preview = group.text.replace(/\s+/g, ' ').slice(0, 80);
         console.log(
@@ -1522,6 +1553,8 @@ export class TelegramParser {
           );
 
           productsCreated++;
+          consecutiveRateLimits = 0;
+          options.onProgress?.(savedMessages.length, productsCreated);
           console.log(`  ✅ [${i + 1}/${groups.length}] product ${productId}`);
         } catch (error) {
           console.error(
@@ -1529,6 +1562,21 @@ export class TelegramParser {
             error instanceof Error ? error.message : error
           );
           logServerError(`[Telegram Parser] Error processing group:`, error);
+
+          if (isLlmRateLimitError(error)) {
+            consecutiveRateLimits++;
+          } else {
+            consecutiveRateLimits = 0;
+          }
+
+          // Quota windows last hours; hammering the rest of the batch only
+          // burns the channel timeout and leaves the run looking "stuck".
+          if (isLlmQuotaExhausted(error) || consecutiveRateLimits >= 3) {
+            throw new Error(llmQuotaExceededMessage(error));
+          }
+        } finally {
+          // Drop decoded media so long runs do not grow memory per post.
+          for (const image of group.images) image.buffer = undefined;
         }
       }
 

@@ -4,6 +4,7 @@
  */
 import { prisma } from '../db-node';
 import { logger } from '@/lib/server/logger';
+import { isTelegramParserLockHeldByOther } from '../telegram-parser-lock';
 
 export interface ParsingRequest {
   type: 'manual' | 'cron';
@@ -43,8 +44,12 @@ export class ParsingCoordinator {
     }
 
     // Check for stuck processes (running > 1 hour)
+    const telegramLockHeld = isTelegramParserLockHeldByOther();
     const stuckProcesses = runningProcesses.filter(
-      p => p.startedAt < oneHourAgo
+      p =>
+        p.startedAt < oneHourAgo &&
+        // A live Telegram worker may legitimately run longer than an hour.
+        !(telegramLockHeld && p.reason?.includes('Telegram'))
     );
 
     if (stuckProcesses.length > 0) {
