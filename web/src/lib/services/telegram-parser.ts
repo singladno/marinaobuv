@@ -1571,7 +1571,13 @@ export class TelegramParser {
 
           // Quota windows last hours; hammering the rest of the batch only
           // burns the channel timeout and leaves the run looking "stuck".
-          if (isLlmQuotaExhausted(error) || consecutiveRateLimits >= 3) {
+          // A single-post channel never reaches 3 failures, so treat the
+          // last post's rate limit as fatal too.
+          if (
+            isLlmQuotaExhausted(error) ||
+            consecutiveRateLimits >= 3 ||
+            (consecutiveRateLimits > 0 && i === groups.length - 1)
+          ) {
             throw new Error(llmQuotaExceededMessage(error));
           }
         } finally {

@@ -66,6 +66,35 @@ export function isLlmQuotaExhausted(error: unknown): boolean {
   return retryAfter != null && retryAfter > 120;
 }
 
+/**
+ * The LLM provider itself is unavailable (quota, billing, auth, outage).
+ * Such failures say nothing about the input, so the work should be retried later.
+ */
+export function isLlmUnavailableError(error: unknown): boolean {
+  if (!error) return false;
+  if (isLlmRateLimitError(error)) return true;
+  const status = groqErrorStatus(error);
+  if (status === 401 || status === 402 || status === 403 || status === 408) {
+    return true;
+  }
+  if (status && status >= 500 && status < 600) return true;
+  const name = (error as Error)?.name || '';
+  if (name === 'APIConnectionError' || name === 'APIConnectionTimeoutError') {
+    return true;
+  }
+  const message = groqErrorMessage(error);
+  return /groq api timeout|operation aborted|processing timeout exceeded|request timed out|connection error|fetch failed|econnreset|econnrefused|etimedout|enotfound|socket hang up|over capacity|deadline exceeded/.test(
+    message
+  );
+}
+
+/** Failures that will hit every following request, so the whole run should stop. */
+export function isLlmBlockingError(error: unknown): boolean {
+  if (isLlmRateLimitError(error)) return true;
+  const status = groqErrorStatus(error);
+  return status === 401 || status === 402 || status === 403;
+}
+
 export function llmQuotaExceededMessage(error: unknown): string {
   const retryAfter = getRetryAfterSeconds(error);
   if (retryAfter != null && retryAfter > 0) {

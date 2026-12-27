@@ -16,6 +16,7 @@ import {
   type TelegramChannelConfig,
 } from '../lib/telegram-channels';
 import { telegramMTProtoFetcher } from '../lib/telegram-mtproto-fetcher';
+import { alertLlmOutage } from '../lib/utils/llm-outage-alert';
 import {
   releaseTelegramParserLock,
   TELEGRAM_HARD_TIMEOUT_GRACE_MS,
@@ -32,7 +33,11 @@ async function runChannel(
   parser: TelegramParser,
   channel: TelegramChannelConfig,
   parsingHistoryId: string
-): Promise<{ messagesRead: number; productsCreated: number }> {
+): Promise<{
+  messagesRead: number;
+  productsCreated: number;
+  llmUnavailable?: boolean;
+}> {
   console.log(`\n📡 Parsing ${channel.id} (${channel.profile})...`);
   // Market posts need vision + card generation, so that profile gets a longer window.
   const budgetMs = telegramChannelTimeoutMs(channel.profile);
@@ -94,6 +99,10 @@ async function runChannel(
       messagesRead: progress.messagesRead,
       productsCreated: progress.productsCreated,
     });
+    if (error instanceof Error && error.message.startsWith('LLM quota')) {
+      await alertLlmOutage(error.message);
+      return { ...progress, llmUnavailable: true };
+    }
     return progress;
   } finally {
     if (timer) clearTimeout(timer);
@@ -175,6 +184,7 @@ async function main() {
       const result = await runChannel(parser, channel, parsingHistoryId);
       totalMessages += result.messagesRead;
       totalProducts += result.productsCreated;
+      if (result.llmUnavailable) break;
     }
 
     console.log('\n✅ Telegram Parser completed');

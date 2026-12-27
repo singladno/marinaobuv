@@ -4,6 +4,7 @@
  */
 
 import { env } from '../env';
+import { telegramFetch } from '../telegram-proxy-fetch';
 import { logger } from '@/lib/server/logger';
 
 interface TelegramConfig {
@@ -76,7 +77,7 @@ export class TelegramNotifier {
   private async sendToChat(chatId: string, message: string): Promise<void> {
     const url = `${this.apiUrl}/bot${this.config.botToken}/sendMessage`;
 
-    const response = await fetch(url, {
+    const response = await telegramFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -97,9 +98,7 @@ export class TelegramNotifier {
 
     const result = await response.json();
     if (!result.ok) {
-      throw new Error(
-        `Telegram API returned error: ${JSON.stringify(result)}`
-      );
+      throw new Error(`Telegram API returned error: ${JSON.stringify(result)}`);
     }
   }
 }

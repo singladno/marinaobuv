@@ -9,6 +9,7 @@ import {
   initializeTokenLogger,
   closeTokenLogger,
 } from '../lib/utils/groq-token-logger';
+import { alertLlmOutage } from '../lib/utils/llm-outage-alert';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -213,12 +214,13 @@ async function main() {
     const cutoffTime = new Date(Date.now() - hoursBack * 60 * 60 * 1000);
     let cycleCount = 0;
     let totalUnprocessed = 0;
+    let llmUnavailable: string | undefined;
 
     // Process each chat in order; one ParsingHistory record per chat (with sourceId) for per-chat admin pages.
     // We always create a record for each chat so admin parsing pages show an entry for every group, even when 0 messages were processed.
     for (let chatIndex = 0; chatIndex < chatIds.length; chatIndex++) {
       const currentChatId = chatIds[chatIndex];
-      if (isShuttingDown) break;
+      if (isShuttingDown || llmUnavailable) break;
 
       console.log(
         `\n📂 Chat ${chatIndex + 1}/${chatIds.length}: ${currentChatId} (last ${hoursBack}h)`
@@ -320,6 +322,7 @@ async function main() {
                 productsCreated: chatProductsCreated,
               });
             }
+            llmUnavailable = result.llmUnavailable;
           } catch (error) {
             console.error(`❌ Error processing batch:`, error);
             if (
@@ -330,6 +333,10 @@ async function main() {
                 `   Groq JSON validation error - batch will be retried later`
               );
             }
+          }
+
+          if (llmUnavailable) {
+            throw new Error(llmUnavailable);
           }
 
           currentOffset =
@@ -367,6 +374,11 @@ async function main() {
 
     if (isShuttingDown) {
       console.log(`🛑 Processing stopped due to shutdown signal`);
+    } else if (llmUnavailable) {
+      console.log(
+        `🛑 Processing stopped, messages left in queue: ${llmUnavailable}`
+      );
+      await alertLlmOutage(llmUnavailable);
     } else {
       console.log(`✅ Completed processing all chats`);
     }

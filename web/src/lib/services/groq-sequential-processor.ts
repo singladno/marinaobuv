@@ -12,7 +12,13 @@ import { getTextModel, getVisionModel } from '../llm-models';
 import { uploadImage, getObjectKey, getPublicUrl } from '../storage';
 import { withRetry } from '../../utils/retry';
 import { getTokenLogger } from '../utils/groq-token-logger';
-import { groqChatCompletion } from './groq-api-wrapper';
+import {
+  groqChatCompletion,
+  isLlmBlockingError,
+  isLlmRateLimitError,
+  isLlmUnavailableError,
+  llmQuotaExceededMessage,
+} from './groq-api-wrapper';
 import {
   TEXT_ANALYSIS_SYSTEM_PROMPT,
   TEXT_ANALYSIS_USER_PROMPT,
@@ -45,6 +51,7 @@ export class GroqSequentialProcessor {
   private validationService: AnalysisValidationService;
   private colorMappingService: FixedColorMappingService;
   private progressService?: ParsingProgressService;
+  private consecutiveLlmFailures = 0;
 
   constructor(
     prismaClient: PrismaClient,
@@ -74,6 +81,8 @@ export class GroqSequentialProcessor {
     anyProcessed: boolean;
     finalizedMessageIds: string[];
     productsCreated: number;
+    /** Set when the LLM provider is down; remaining messages stay queued. */
+    llmUnavailable?: string;
   }> {
     logger.debug(
       `🚀 Starting Groq sequential processing for ${messageIds.length} messages`
@@ -118,8 +127,10 @@ export class GroqSequentialProcessor {
 
       // Step 2: Process each group sequentially
       const processedProducts: string[] = [];
+      let llmUnavailable: string | undefined;
 
       for (const group of groups) {
+        if (llmUnavailable) break;
         try {
           logger.debug(
             `🔄 Processing group ${group.groupId} with ${group.messageIds.length} messages`
@@ -220,7 +231,23 @@ export class GroqSequentialProcessor {
                 ? processingError.message
                 : String(processingError);
 
-            if (errorMessage.includes('No valid content for analysis')) {
+            if (isLlmUnavailableError(processingError)) {
+              // Provider failure: put the messages back in the queue.
+              await this.deleteInvalidProduct(productResult.productId);
+              await this.prisma.whatsAppMessage.updateMany({
+                where: { id: { in: group.messageIds } },
+                data: { processed: false, draftProductId: null },
+              });
+              this.consecutiveLlmFailures++;
+              if (
+                isLlmBlockingError(processingError) ||
+                this.consecutiveLlmFailures >= 3
+              ) {
+                llmUnavailable = isLlmRateLimitError(processingError)
+                  ? llmQuotaExceededMessage(processingError)
+                  : `LLM unavailable: ${errorMessage.slice(0, 200)}`;
+              }
+            } else if (errorMessage.includes('No valid content for analysis')) {
               logger.debug(
                 `⚠️ Group has no valid content - marking messages as unprocessed for future grouping`
               );
@@ -280,6 +307,7 @@ export class GroqSequentialProcessor {
           }
 
           processedProducts.push(productResult.productId);
+          this.consecutiveLlmFailures = 0;
           logger.debug(
             `✅ Successfully processed product ${productResult.productId}`
           );
@@ -296,6 +324,7 @@ export class GroqSequentialProcessor {
         anyProcessed: true,
         finalizedMessageIds: messageIds,
         productsCreated: processedProducts.length,
+        llmUnavailable,
       };
     } catch (error) {
       logServerError('❌ Error in sequential processing:', error);
@@ -805,6 +834,7 @@ export class GroqSequentialProcessor {
           baseDelayMs: 2000,
           maxDelayMs: 60000,
           timeoutMs: 120000,
+          disableSdkRetries: true,
         }
       );
 
@@ -830,6 +860,7 @@ export class GroqSequentialProcessor {
         `❌ Error extracting sizes for product ${productId}:`,
         error
       );
+      if (isLlmUnavailableError(error)) throw error;
       return null;
     }
   }
@@ -927,6 +958,7 @@ export class GroqSequentialProcessor {
           baseDelayMs: 2000, // Start with 2s for 503 errors
           maxDelayMs: 60000, // Max 60s delay
           timeoutMs: 120000, // 2 minute timeout
+          disableSdkRetries: true,
         }
       );
 
@@ -1322,6 +1354,7 @@ export class GroqSequentialProcessor {
               baseDelayMs: 2000, // Start with 2s for 503 "over capacity" errors
               maxDelayMs: 60000, // Max 60s delay (as Groq suggests exponential backoff)
               timeoutMs: 120000, // 2 minute timeout
+              disableSdkRetries: true,
             }
           );
 
@@ -1358,6 +1391,7 @@ export class GroqSequentialProcessor {
             `✅ Image ${i + 1} analyzed: ${analysisResult.name || 'No name'} - Color: ${analysisResult.color || 'null'}`
           );
         } catch (imageError: any) {
+          if (isLlmBlockingError(imageError)) throw imageError;
           const errorMessage =
             imageError instanceof Error
               ? imageError.message
@@ -1429,6 +1463,7 @@ export class GroqSequentialProcessor {
               baseDelayMs: 2000,
               maxDelayMs: 60000,
               timeoutMs: 120000,
+              disableSdkRetries: true,
             }
           );
 
@@ -1491,6 +1526,7 @@ export class GroqSequentialProcessor {
             );
           }
         } catch (categoryError) {
+          if (isLlmBlockingError(categoryError)) throw categoryError;
           logServerError(
             `❌ Error in category analysis for product ${productId}`,
             categoryError
